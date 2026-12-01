@@ -7,14 +7,16 @@
 //===----------------------------------------------------------------------===//
 
 #include "circt/Target/ExportCpp.h"
+#include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Operation.h"
+#include <string>
 
 using namespace circt;
 using namespace llvm;
@@ -74,7 +76,12 @@ std::string maskForWidth(unsigned width) {
          ") - std::uint64_t{1})";
 }
 
+std::string signBitForWidth(unsigned width) {
+  return "(std::uint64_t{1} << " + std::to_string(width - 1) + ")";
+}
+
 bool isMetadataOperation(Operation &op) {
+  // FIRRTL lowering retains this documentation-only object-model declaration.
   return op.getName().getStringRef() == "om.class";
 }
 
@@ -91,11 +98,15 @@ public:
     }
 
     Block &body = module.getBody().front();
-    if (module.getNumOutputPorts() != 1 ||
-        body.getNumArguments() != module.getNumInputPorts()) {
-      module.emitError("--emit-cpp requires scalar inputs and exactly one output");
+    if (module.getNumOutputPorts() != 1) {
+      module.emitError("--emit-cpp requires exactly one output port");
       return failure();
     }
+    if (body.getNumArguments() != module.getNumInputPorts()) {
+      module.emitError("--emit-cpp requires scalar input ports");
+      return failure();
+    }
+
     auto *terminator = body.getTerminator();
     if (!terminator || terminator->getName().getStringRef() != "hw.output" ||
         terminator->getNumOperands() != 1) {
@@ -103,71 +114,324 @@ public:
       return failure();
     }
 
-    unsigned index = 0;
+    unsigned inputIndex = 0;
     for (BlockArgument arg : body.getArguments()) {
       if (getSupportedWidth(arg.getType()) < 0) {
         module.emitError("unsupported input type for --emit-cpp: ")
             << arg.getType();
         return failure();
       }
-      valueNames[arg] = "arg" + std::to_string(index++);
+      ++inputIndex;
     }
-    auto outputWidth = getSupportedWidth(terminator->getOperand(0).getType());
-    if (outputWidth < 0) {
+    if (getSupportedWidth(terminator->getOperand(0).getType()) < 0) {
       terminator->emitError("unsupported output type for --emit-cpp: ")
           << terminator->getOperand(0).getType();
       return failure();
     }
 
-    std::string generatedBody;
-    raw_string_ostream bodyOS(generatedBody);
+    inputIndex = 0;
+    for (BlockArgument arg : body.getArguments())
+      valueNames[arg] = "arg" + std::to_string(inputIndex++);
+
+    std::string functionBody;
+    raw_string_ostream bodyOS(functionBody);
     for (Operation &op : body) {
-      if (&op != terminator && failed(emitConstant(&op, bodyOS)))
+      if (&op == terminator)
+        continue;
+      if (failed(emitOperation(&op, bodyOS)))
         return failure();
     }
-    auto result = valueNames.find(terminator->getOperand(0));
-    if (result == valueNames.end()) {
-      terminator->emitError("hw.output references an unsupported value");
+
+    Value result = terminator->getOperand(0);
+    auto resultName = valueNames.find(result);
+    if (resultName == valueNames.end()) {
+      terminator->emitError("hw.output references a value not emitted by "
+                            "--emit-cpp");
       return failure();
     }
 
+    auto outputWidth = static_cast<unsigned>(getSupportedWidth(result.getType()));
     os << "#pragma once\n#include <cstdint>\n\nstatic inline std::uint64_t "
        << module.getName() << "(";
-    for (unsigned i = 0; i < index; ++i) {
+    for (unsigned i = 0; i < inputIndex; ++i) {
       if (i)
         os << ", ";
       os << "std::uint64_t input" << i;
     }
     os << ") {\n";
-    index = 0;
+    inputIndex = 0;
     for (BlockArgument arg : body.getArguments()) {
       auto width = static_cast<unsigned>(getSupportedWidth(arg.getType()));
-      os << "  const std::uint64_t arg" << index << " = input" << index
+      auto name = "arg" + std::to_string(inputIndex);
+      os << "  const std::uint64_t " << name << " = input" << inputIndex
          << " & " << maskForWidth(width) << ";\n";
-      ++index;
+      ++inputIndex;
     }
-    os << bodyOS.str() << "  return " << result->second << " & "
-       << maskForWidth(static_cast<unsigned>(outputWidth)) << ";\n}\n";
+    os << bodyOS.str();
+    os << "  return " << resultName->second << " & "
+       << maskForWidth(outputWidth) << ";\n}\n";
     return success();
   }
 
 private:
-  LogicalResult emitConstant(Operation *op, raw_ostream &bodyOS) {
-    if (op->getNumResults() != 1 ||
-        op->getName().getStringRef() != "hw.constant")
+  LogicalResult emitOperation(Operation *op, raw_ostream &bodyOS) {
+    if (op->getNumResults() != 1)
       return emitUnsupported(op);
-    auto width = getSupportedWidth(op->getResult(0).getType());
-    auto value = op->getAttrOfType<IntegerAttr>("value");
-    if (width < 0 || !value) {
-      op->emitOpError("unsupported constant type or value for --emit-cpp: ")
-          << op->getResult(0).getType();
+    auto resultType = op->getResult(0).getType();
+    auto resultWidth = getSupportedWidth(resultType);
+    if (resultWidth < 0) {
+      op->emitOpError("unsupported result type for --emit-cpp: ") << resultType;
       return failure();
     }
-    auto name = "v" + std::to_string(nextValue++);
-    bodyOS << "  const std::uint64_t " << name << " = std::uint64_t{0x"
-           << llvm::utohexstr(value.getValue().getZExtValue()) << "ULL} & "
-           << maskForWidth(static_cast<unsigned>(width)) << ";\n";
-    valueNames[op->getResult(0)] = std::move(name);
+
+    std::string expressionText;
+    raw_string_ostream expression(expressionText);
+    StringRef name = op->getName().getStringRef();
+    if (name == "hw.constant") {
+      auto value = op->getAttrOfType<IntegerAttr>("value");
+      if (!value)
+        return emitUnsupported(op);
+      expression << "std::uint64_t{0x" << llvm::utohexstr(value.getValue().getZExtValue())
+                 << "ULL}";
+    } else if (name == "comb.add" || name == "comb.mul" ||
+               name == "comb.and" || name == "comb.or" ||
+               name == "comb.xor") {
+      if (failed(emitFoldExpression(op, expression, name)))
+        return failure();
+    } else if (name == "comb.sub") {
+      if (failed(emitBinaryExpression(op, expression, "-")))
+        return failure();
+    } else if (name == "comb.shl" || name == "comb.shru" ||
+               name == "comb.shrs") {
+      if (failed(emitShiftExpression(op, expression, name,
+                                    static_cast<unsigned>(resultWidth))))
+        return failure();
+    } else if (name == "comb.icmp") {
+      if (failed(emitCompareExpression(op, expression)))
+        return failure();
+    } else if (name == "comb.extract") {
+      if (failed(emitExtractExpression(op, expression,
+                                       static_cast<unsigned>(resultWidth))))
+        return failure();
+    } else if (name == "comb.concat") {
+      if (failed(emitConcatExpression(op, expression)))
+        return failure();
+    } else if (name == "comb.mux") {
+      if (failed(emitMuxExpression(op, expression)))
+        return failure();
+    } else {
+      return emitUnsupported(op);
+    }
+
+    expression.flush();
+    std::string valueName = "v" + std::to_string(nextValue++);
+    bodyOS << "  const std::uint64_t " << valueName << " = ("
+           << expressionText << ") & "
+           << maskForWidth(static_cast<unsigned>(resultWidth)) << ";\n";
+    valueNames[op->getResult(0)] = std::move(valueName);
+    return success();
+  }
+
+  LogicalResult emitReference(Operation *user, Value value, raw_ostream &expr) {
+    auto it = valueNames.find(value);
+    if (it == valueNames.end()) {
+      user->emitOpError("uses a value not emitted by --emit-cpp");
+      return failure();
+    }
+    expr << it->second;
+    return success();
+  }
+
+  LogicalResult emitFoldExpression(Operation *op, raw_ostream &expr,
+                                   StringRef name) {
+    if (op->getNumOperands() == 0)
+      return emitUnsupported(op);
+    StringRef token = name == "comb.add"   ? "+"
+                      : name == "comb.mul" ? "*"
+                      : name == "comb.and" ? "&"
+                      : name == "comb.or"  ? "|"
+                                            : "^";
+    expr << "(";
+    for (auto indexed : llvm::enumerate(op->getOperands())) {
+      if (indexed.index())
+        expr << " " << token << " ";
+      if (failed(emitReference(op, indexed.value(), expr)))
+        return failure();
+    }
+    expr << ")";
+    return success();
+  }
+
+  LogicalResult emitBinaryExpression(Operation *op, raw_ostream &expr,
+                                     StringRef token) {
+    if (op->getNumOperands() != 2)
+      return emitUnsupported(op);
+    expr << "(";
+    if (failed(emitReference(op, op->getOperand(0), expr)))
+      return failure();
+    expr << " " << token << " ";
+    if (failed(emitReference(op, op->getOperand(1), expr)))
+      return failure();
+    expr << ")";
+    return success();
+  }
+
+  LogicalResult emitShiftExpression(Operation *op, raw_ostream &expr,
+                                    StringRef name, unsigned width) {
+    if (op->getNumOperands() != 2)
+      return emitUnsupported(op);
+    std::string lhs, amount;
+    raw_string_ostream lhsOS(lhs), amountOS(amount);
+    if (failed(emitReference(op, op->getOperand(0), lhsOS)) ||
+        failed(emitReference(op, op->getOperand(1), amountOS)))
+      return failure();
+    lhsOS.flush();
+    amountOS.flush();
+    bool isLeft = name == "comb.shl";
+    bool isArithmetic = name == "comb.shrs";
+    expr << "(" << amount << " >= " << width << " ? ";
+    if (isArithmetic)
+      expr << "((" << lhs << " & " << signBitForWidth(width)
+           << ") != 0 ? " << maskForWidth(width) << " : std::uint64_t{0})";
+    else
+      expr << "std::uint64_t{0}";
+    expr << " : ";
+    if (isArithmetic) {
+      expr << "((" << lhs << " >> " << amount << ") | ((" << lhs << " & "
+           << signBitForWidth(width) << ") != 0 ? (" << maskForWidth(width)
+           << " ^ (" << maskForWidth(width) << " >> " << amount
+           << ")) : std::uint64_t{0}))";
+    } else {
+      expr << "(" << lhs << (isLeft ? " << " : " >> ") << amount << ")";
+    }
+    expr << ")";
+    return success();
+  }
+
+  LogicalResult emitCompareExpression(Operation *op, raw_ostream &expr) {
+    if (op->getNumOperands() != 2)
+      return emitUnsupported(op);
+    auto cmp = dyn_cast<comb::ICmpOp>(op);
+    if (!cmp)
+      return emitUnsupported(op);
+    std::string lhs, rhs;
+    raw_string_ostream lhsOS(lhs), rhsOS(rhs);
+    if (failed(emitReference(op, op->getOperand(0), lhsOS)) ||
+        failed(emitReference(op, op->getOperand(1), rhsOS)))
+      return failure();
+    lhsOS.flush();
+    rhsOS.flush();
+
+    auto width = getSupportedWidth(op->getOperand(0).getType());
+    if (width < 0) {
+      op->emitOpError("unsupported comparison operand type for --emit-cpp: ")
+          << op->getOperand(0).getType();
+      return failure();
+    }
+    auto signedLess = [&](StringRef left, StringRef right) {
+      expr << "((" << left << " ^ " << signBitForWidth(width) << ") < ("
+           << right << " ^ " << signBitForWidth(width) << "))";
+    };
+    switch (cmp.getPredicate()) {
+    case comb::ICmpPredicate::eq:
+      expr << "(" << lhs << " == " << rhs << ")";
+      return success();
+    case comb::ICmpPredicate::ne:
+      expr << "(" << lhs << " != " << rhs << ")";
+      return success();
+    case comb::ICmpPredicate::ult:
+      expr << "(" << lhs << " < " << rhs << ")";
+      return success();
+    case comb::ICmpPredicate::ule:
+      expr << "(" << lhs << " <= " << rhs << ")";
+      return success();
+    case comb::ICmpPredicate::ugt:
+      expr << "(" << lhs << " > " << rhs << ")";
+      return success();
+    case comb::ICmpPredicate::uge:
+      expr << "(" << lhs << " >= " << rhs << ")";
+      return success();
+    case comb::ICmpPredicate::slt:
+      signedLess(lhs, rhs);
+      return success();
+    case comb::ICmpPredicate::sle:
+      expr << "(";
+      signedLess(lhs, rhs);
+      expr << " || " << lhs << " == " << rhs << ")";
+      return success();
+    case comb::ICmpPredicate::sgt:
+      signedLess(rhs, lhs);
+      return success();
+    case comb::ICmpPredicate::sge:
+      expr << "!(";
+      signedLess(lhs, rhs);
+      expr << ")";
+      return success();
+    default:
+      return emitUnsupported(op);
+    }
+  }
+
+  LogicalResult emitExtractExpression(Operation *op, raw_ostream &expr,
+                                      unsigned resultWidth) {
+    if (op->getNumOperands() != 1)
+      return emitUnsupported(op);
+    auto lowBitAttr = op->getAttrOfType<IntegerAttr>("lowBit");
+    if (!lowBitAttr)
+      return emitUnsupported(op);
+    int64_t lowBit = lowBitAttr.getInt();
+    int64_t inputWidth = getSupportedWidth(op->getOperand(0).getType());
+    if (inputWidth < 0 || lowBit < 0 || lowBit + resultWidth > inputWidth) {
+      op->emitOpError("unsupported extract range for --emit-cpp");
+      return failure();
+    }
+    if (failed(emitReference(op, op->getOperand(0), expr)))
+      return failure();
+    expr << " >> " << lowBit;
+    return success();
+  }
+
+  LogicalResult emitConcatExpression(Operation *op, raw_ostream &expr) {
+    if (op->getNumOperands() < 2)
+      return emitUnsupported(op);
+    unsigned offset = 0;
+    for (Value operand : llvm::reverse(op->getOperands())) {
+      auto width = getSupportedWidth(operand.getType());
+      if (width < 0) {
+        op->emitOpError("unsupported concat operand type for --emit-cpp: ")
+            << operand.getType();
+        return failure();
+      }
+      if (offset)
+        expr << " | ";
+      expr << "(";
+      if (failed(emitReference(op, operand, expr)))
+        return failure();
+      expr << " & " << maskForWidth(width) << ")";
+      if (offset)
+        expr << " << " << offset;
+      offset += width;
+    }
+    if (offset != getSupportedWidth(op->getResult(0).getType())) {
+      op->emitOpError("concat width does not match operand widths");
+      return failure();
+    }
+    return success();
+  }
+
+  LogicalResult emitMuxExpression(Operation *op, raw_ostream &expr) {
+    if (op->getNumOperands() != 3)
+      return emitUnsupported(op);
+    expr << "(";
+    if (failed(emitReference(op, op->getOperand(0), expr)))
+      return failure();
+    expr << " != 0 ? ";
+    if (failed(emitReference(op, op->getOperand(1), expr)))
+      return failure();
+    expr << " : ";
+    if (failed(emitReference(op, op->getOperand(2), expr)))
+      return failure();
+    expr << ")";
     return success();
   }
 
@@ -206,5 +470,11 @@ LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
         << modules.size();
     return failure();
   }
-  return FunctionEmitter(modules.front(), os).run();
+
+  std::string generatedCode;
+  raw_string_ostream generatedOS(generatedCode);
+  if (failed(FunctionEmitter(modules.front(), generatedOS).run()))
+    return failure();
+  os << generatedOS.str();
+  return success();
 }
