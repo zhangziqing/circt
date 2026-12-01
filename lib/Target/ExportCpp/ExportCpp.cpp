@@ -51,14 +51,14 @@ bool isCXXKeyword(StringRef name) {
 }
 
 bool isCXXIdentifier(StringRef name) {
-  if (name.empty() || name.front() == '_')
+  if (name.empty() || name.front() == '_' || name.contains("__"))
     return false;
   auto isStart = [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
   };
   auto isContinue = [&](char c) { return isStart(c) || isDigit(c) || c == '_'; };
   return isStart(name.front()) && llvm::all_of(name.drop_front(), isContinue) &&
-         !isCXXKeyword(name);
+         !isCXXKeyword(name) && name != "std" && name != "main";
 }
 
 int64_t getSupportedWidth(Type type) {
@@ -66,7 +66,9 @@ int64_t getSupportedWidth(Type type) {
   if (!integerType || !hw::isHWIntegerType(type))
     return -1;
   auto width = integerType.getWidth();
-  return width > 0 && width <= maxIntegerWidth ? width : -1;
+  if (width == 0 || width > maxIntegerWidth)
+    return -1;
+  return static_cast<int64_t>(width);
 }
 
 std::string maskForWidth(unsigned width) {
@@ -191,7 +193,8 @@ private:
       auto value = op->getAttrOfType<IntegerAttr>("value");
       if (!value)
         return emitUnsupported(op);
-      expression << "std::uint64_t{0x" << llvm::utohexstr(value.getValue().getZExtValue())
+      expression << "std::uint64_t{0x"
+                 << llvm::utohexstr(value.getValue().getZExtValue())
                  << "ULL}";
     } else if (name == "comb.add" || name == "comb.mul" ||
                name == "comb.and" || name == "comb.or" ||
