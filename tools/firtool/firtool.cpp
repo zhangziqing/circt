@@ -36,6 +36,7 @@
 #include "circt/Support/LoweringOptionsParser.h"
 #include "circt/Support/Passes.h"
 #include "circt/Support/Version.h"
+#include "circt/Target/ExportCpp.h"
 #include "circt/Target/DebugInfo.h"
 #include "circt/Transforms/Passes.h"
 #include "mlir/Bytecode/BytecodeReader.h"
@@ -166,6 +167,7 @@ enum OutputFormatKind {
   OutputIRVerilog,
   OutputVerilog,
   OutputSplitVerilog,
+  OutputCpp,
   OutputDisabled
 };
 
@@ -184,6 +186,8 @@ static cl::opt<OutputFormatKind> outputFormat(
         clEnumValN(OutputSplitVerilog, "split-verilog",
                    "Emit Verilog (one file per module; specify "
                    "directory with -o=<dir>)"),
+        clEnumValN(OutputCpp, "emit-cpp",
+                   "Emit a restricted pure C++17 function from a scalar module"),
         clEnumValN(OutputDisabled, "disable-output", "Do not output anything")),
     cl::init(OutputVerilog), cl::cat(mainCategory));
 
@@ -406,10 +410,10 @@ static LogicalResult processBuffer(
     if (!hwPassPlugin.empty())
       if (failed(parsePassPipeline(StringRef(hwPassPlugin), pm)))
         return failure();
-    if (outputFormat != OutputIRHW)
+    if (outputFormat != OutputIRHW && outputFormat != OutputCpp)
       if (failed(firtool::populateHWToSV(pm, firtoolOptions)))
         return failure();
-    if (!svPassPlugin.empty())
+    if (outputFormat != OutputCpp && !svPassPlugin.empty())
       if (failed(parsePassPipeline(StringRef(svPassPlugin), pm)))
         return failure();
   }
@@ -463,6 +467,12 @@ static LogicalResult processBuffer(
 
   if (failed(pm.run(module.get())))
     return failure();
+
+  if (outputFormat == OutputCpp) {
+    auto outputTimer = ts.nest("Emit C++");
+    if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os())))
+      return failure();
+  }
 
   if (outputFormat == OutputIRFir || outputFormat == OutputIRHW ||
       outputFormat == OutputIRSV || outputFormat == OutputIRVerilog) {
