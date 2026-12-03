@@ -7,6 +7,8 @@
 ; RUN: FileCheck %s --check-prefix=CONSTANT < %t/constant.json
 ; RUN: firtool --emit-cpp --cpp-predicate-entry=0 --cpp-predicate-plan=%t/query.json %t/query.fir -o %t/query.hpp
 ; RUN: FileCheck %s --check-prefix=QUERY < %t/query.json
+; RUN: firtool --emit-cpp --cpp-predicate-entry=0 --cpp-predicate-bits=0 --cpp-predicate-plan=%t/name.json %t/name.fir -o %t/name.hpp
+; RUN: FileCheck %s --check-prefix=UNSAFE < %t/name.json
 ; UNSAFE-DAG: "fields": []
 ; UNSAFE-DAG: "mode": "scan"
 ; NEGATIVE-DAG: "filter_expression": {{.*}}plane7
@@ -52,3 +54,11 @@ circuit QueryOnly :
     input query : UInt<8>
     output result : UInt<1>
     connect result, eq(query, UInt<8>(17))
+
+;--- name.fir
+FIRRTL version 3.3.0
+circuit Predicate_ :
+  module Predicate_ :
+    input entry : UInt<1>
+    output result : UInt<1>
+    connect result, entry

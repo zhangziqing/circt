@@ -63,6 +63,8 @@ Replacing a selected `(A || B)` factor does not assume that `A` or `B` individua
 is true. The analysis never extracts `A` alone from `(A && mixed) || B`, and does
 not distribute expressions into DNF. When no factor is supported, the original
 scan is preserved. Completely covered predicates have a constant-true residual.
+Modules ending in an underscore also retain their scalar scan: appending the
+public helper suffixes would otherwise produce reserved C++ identifiers.
 
 This first version does not maintain derived Entry-only predicate planes,
 recognize hashes/ranges, change signed arithmetic, or alter scalar width limits.

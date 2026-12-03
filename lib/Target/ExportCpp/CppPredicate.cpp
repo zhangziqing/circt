@@ -189,7 +189,10 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
   llvm::raw_string_ostream generatedOS(generated);
   auto result = body.getTerminator()->getOperand(0);
   PredicateAnalysis analysis(body.getArgument(entryInput), fieldBits);
-  analysis.collect(result);
+  // Appending the public helper suffixes to a trailing underscore would create
+  // reserved C++ identifiers. Preserve the valid original function in that case.
+  if (!hwModule.getName().endswith("_"))
+    analysis.collect(result);
   if (!analysis.factors.empty()) {
     std::string filter = "~std::uint64_t{0}";
     llvm::json::Array discharged;
