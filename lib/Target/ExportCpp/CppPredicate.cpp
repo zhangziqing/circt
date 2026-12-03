@@ -95,7 +95,8 @@ public:
     auto *op = value.getDefiningOp();
     if (op && op->getName().getStringRef() == "hw.constant")
       return op->getAttrOfType<IntegerAttr>("value").getValue().isZero()
-                 ? "std::uint64_t{0}" : "~std::uint64_t{0}";
+                 ? "std::uint64_t{0}"
+                 : "~std::uint64_t{0}";
     if (!dependsOnEntry(value)) {
       auto it = llvm::find(queries, value);
       unsigned index = std::distance(queries.begin(), it);
@@ -113,7 +114,9 @@ public:
     std::string result = "(";
     for (unsigned i = 0; i < operands.size(); ++i) {
       if (i)
-        result += name == "comb.and" ? " & " : name == "comb.or" ? " | " : " ^ ";
+        result += name == "comb.and"  ? " & "
+                  : name == "comb.or" ? " | "
+                                      : " ^ ";
       result += operands[i];
     }
     return result + ")";
@@ -139,7 +142,8 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
                   StringAttr::get(module.getContext(), name));
   if (!assumptions.empty()) {
     OpBuilder builder(&body, body.begin());
-    auto truth = builder.create<hw::ConstantOp>(module.getLoc(), llvm::APInt(1, 1));
+    auto truth =
+        builder.create<hw::ConstantOp>(module.getLoc(), llvm::APInt(1, 1));
     for (Value factor : assumptions)
       mapping.lookup(factor).replaceAllUsesWith(truth);
   }
@@ -152,11 +156,10 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
 }
 } // namespace
 
-LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
-                                            llvm::raw_ostream &os,
-                                            llvm::raw_ostream &planOS,
-                                            unsigned entryInput,
-                                            llvm::ArrayRef<unsigned> fieldBits) {
+LogicalResult
+ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
+                              llvm::raw_ostream &planOS, unsigned entryInput,
+                              llvm::ArrayRef<unsigned> fieldBits) {
   // Validate the complete original function before attempting an optimization.
   std::string original;
   llvm::raw_string_ostream originalOS(original);
@@ -190,7 +193,8 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
   auto result = body.getTerminator()->getOperand(0);
   PredicateAnalysis analysis(body.getArgument(entryInput), fieldBits);
   // Appending the public helper suffixes to a trailing underscore would create
-  // reserved C++ identifiers. Preserve the valid original function in that case.
+  // reserved C++ identifiers. Preserve the valid original function in that
+  // case.
   if (!hwModule.getName().endswith("_"))
     analysis.collect(result);
   if (!analysis.factors.empty()) {
@@ -205,7 +209,7 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
       llvm::raw_string_ostream locationOS(location);
       factor.getLoc().print(locationOS);
       discharged.push_back(llvm::json::Object{{"expression", sourceOS.str()},
-                                             {"location", locationOS.str()}});
+                                              {"location", locationOS.str()}});
     }
     if (failed(emitScalar(module, result, "_residual", analysis.factors,
                           generatedOS)))

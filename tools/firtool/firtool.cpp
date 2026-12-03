@@ -197,14 +197,17 @@ static cl::opt<bool>
                  cl::init(true), cl::cat(mainCategory));
 
 static cl::opt<int> cppPredicateEntry(
-    "cpp-predicate-entry", cl::desc("Entry input index for bitmap predicate analysis"),
-    cl::init(-1), cl::cat(mainCategory));
-static cl::list<unsigned> cppPredicateBits(
-    "cpp-predicate-bits", cl::desc("Eligible one-bit Entry field offsets"),
-    cl::CommaSeparated, cl::cat(mainCategory));
-static cl::opt<std::string> cppPredicatePlan(
-    "cpp-predicate-plan", cl::desc("Write the versioned bitmap predicate plan"),
-    cl::init(""), cl::cat(mainCategory));
+    "cpp-predicate-entry",
+    cl::desc("Entry input index for bitmap predicate analysis"), cl::init(-1),
+    cl::cat(mainCategory));
+static cl::list<unsigned>
+    cppPredicateBits("cpp-predicate-bits",
+                     cl::desc("Eligible one-bit Entry field offsets"),
+                     cl::CommaSeparated, cl::cat(mainCategory));
+static cl::opt<std::string>
+    cppPredicatePlan("cpp-predicate-plan",
+                     cl::desc("Write the versioned bitmap predicate plan"),
+                     cl::init(""), cl::cat(mainCategory));
 
 static cl::list<std::string> inputAnnotationFilenames(
     "annotation-file", cl::desc("Optional input annotation file"),
@@ -482,7 +485,7 @@ static LogicalResult processBuffer(
       (outputFormat != OutputCpp || cppPredicateEntry < 0 ||
        cppPredicatePlan.empty())) {
     llvm::errs() << "predicate analysis requires --emit-cpp, "
-                   "--cpp-predicate-entry and --cpp-predicate-plan\n";
+                    "--cpp-predicate-entry and --cpp-predicate-plan\n";
     return failure();
   }
   if (failed(pm.run(module.get())))
@@ -497,9 +500,9 @@ static LogicalResult processBuffer(
         llvm::errs() << error << '\n';
         return failure();
       }
-      if (failed(ExportCpp::exportCppPredicate(*module, (*outputFile)->os(),
-                                             planFile->os(), cppPredicateEntry,
-                                             cppPredicateBits)))
+      if (failed(ExportCpp::exportCppPredicate(
+              *module, (*outputFile)->os(), planFile->os(), cppPredicateEntry,
+              cppPredicateBits)))
         return failure();
       planFile->keep();
     } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {

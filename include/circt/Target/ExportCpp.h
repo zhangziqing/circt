@@ -21,13 +21,14 @@ namespace ExportCpp {
 /// The supported integer width is 1 through 64 bits for ports and intermediates.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
-/// Emit a predicate and a capacity-independent, versioned bitmap execution plan.
-/// The caller identifies the Entry port and eligible one-bit layout offsets.
+/// Emit a predicate and a capacity-independent, versioned bitmap execution
+/// plan. The caller identifies the Entry port and eligible one-bit layout
+/// offsets.
 mlir::LogicalResult exportCppPredicate(mlir::ModuleOp module,
-                                      llvm::raw_ostream &os,
-                                      llvm::raw_ostream &planOS,
-                                      unsigned entryInput,
-                                      llvm::ArrayRef<unsigned> fieldBits);
+                                       llvm::raw_ostream &os,
+                                       llvm::raw_ostream &planOS,
+                                       unsigned entryInput,
+                                       llvm::ArrayRef<unsigned> fieldBits);
 
 } // namespace ExportCpp
 } // namespace circt
