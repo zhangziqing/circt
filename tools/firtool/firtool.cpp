@@ -196,6 +196,16 @@ static cl::opt<bool>
                  cl::desc("Run the verifier after each transformation pass"),
                  cl::init(true), cl::cat(mainCategory));
 
+static cl::opt<int> cppPredicateEntry(
+    "cpp-predicate-entry", cl::desc("Entry input index for bitmap predicate analysis"),
+    cl::init(-1), cl::cat(mainCategory));
+static cl::list<unsigned> cppPredicateBits(
+    "cpp-predicate-bits", cl::desc("Eligible one-bit Entry field offsets"),
+    cl::CommaSeparated, cl::cat(mainCategory));
+static cl::opt<std::string> cppPredicatePlan(
+    "cpp-predicate-plan", cl::desc("Write the versioned bitmap predicate plan"),
+    cl::init(""), cl::cat(mainCategory));
+
 static cl::list<std::string> inputAnnotationFilenames(
     "annotation-file", cl::desc("Optional input annotation file"),
     cl::CommaSeparated, cl::value_desc("filename"), cl::cat(mainCategory));
@@ -465,13 +475,36 @@ static LogicalResult processBuffer(
         return failure();
   }
 
+  bool predicateRequested = cppPredicateEntry.getNumOccurrences() ||
+                            cppPredicateBits.getNumOccurrences() ||
+                            cppPredicatePlan.getNumOccurrences();
+  if (predicateRequested &&
+      (outputFormat != OutputCpp || cppPredicateEntry < 0 ||
+       cppPredicatePlan.empty())) {
+    llvm::errs() << "predicate analysis requires --emit-cpp, "
+                   "--cpp-predicate-entry and --cpp-predicate-plan\n";
+    return failure();
+  }
   if (failed(pm.run(module.get())))
     return failure();
 
   if (outputFormat == OutputCpp) {
     auto outputTimer = ts.nest("Emit C++");
-    if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os())))
+    if (predicateRequested) {
+      std::string error;
+      auto planFile = openOutputFile(cppPredicatePlan, &error);
+      if (!planFile) {
+        llvm::errs() << error << '\n';
+        return failure();
+      }
+      if (failed(ExportCpp::exportCppPredicate(*module, (*outputFile)->os(),
+                                             planFile->os(), cppPredicateEntry,
+                                             cppPredicateBits)))
+        return failure();
+      planFile->keep();
+    } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {
       return failure();
+    }
   }
 
   if (outputFormat == OutputIRFir || outputFormat == OutputIRHW ||
