@@ -158,13 +158,19 @@ public:
     for (unsigned i = 0; i < inputIndex; ++i) {
       if (i)
         os << ", ";
-      os << "std::uint64_t input" << i;
+      os << "std::uint64_t";
+      if (!body.getArgument(i).use_empty())
+        os << " input" << i;
     }
     os << ") {\n";
     inputIndex = 0;
     for (BlockArgument arg : body.getArguments()) {
       auto width = static_cast<unsigned>(getSupportedWidth(arg.getType()));
       auto name = "arg" + std::to_string(inputIndex);
+      if (arg.use_empty()) {
+        ++inputIndex;
+        continue;
+      }
       os << "  const std::uint64_t " << name << " = input" << inputIndex
          << " & " << maskForWidth(width) << ";\n";
       ++inputIndex;

@@ -8,11 +8,129 @@
 
 #include "circt/Target/ExportCpp.h"
 #include "circt/Dialect/HW/HWOps.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/Passes.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/Support/JSON.h"
+#include <optional>
+#include <set>
 
 using namespace circt;
 using namespace mlir;
+
+namespace {
+// Only complete, representable conjunctive factors may be discharged. In
+// particular, an Entry bit inside a mixed OR is not a necessary condition.
+class PredicateAnalysis {
+public:
+  PredicateAnalysis(Value entry, llvm::ArrayRef<unsigned> bits) : entry(entry) {
+    eligibleBits.insert(bits.begin(), bits.end());
+  }
+  bool dependsOnEntry(Value value) {
+    if (value == entry) return true;
+    if (auto found = dependencies.find(value); found != dependencies.end())
+      return found->second;
+    bool depends = false;
+    if (auto *op = value.getDefiningOp())
+      for (Value operand : op->getOperands())
+        depends |= dependsOnEntry(operand);
+    dependencies[value] = depends;
+    return depends;
+  }
+  std::optional<unsigned> entryBit(Value value, unsigned bit = 0) {
+    if (value == entry) return bit;
+    auto *op = value.getDefiningOp();
+    if (!op) return std::nullopt;
+    if (op->getName().getStringRef() == "comb.extract")
+      return entryBit(op->getOperand(0), bit + op->getAttrOfType<IntegerAttr>("lowBit").getInt());
+    if (op->getName().getStringRef() == "comb.concat") {
+      for (Value operand : llvm::reverse(op->getOperands())) {
+        unsigned width = cast<IntegerType>(operand.getType()).getWidth();
+        if (bit < width) return entryBit(operand, bit);
+        bit -= width;
+      }
+    }
+    return std::nullopt;
+  }
+  bool representable(Value value) {
+    if (!value.getType().isInteger(1)) return false;
+    if (!dependsOnEntry(value)) return true;
+    if (auto bit = entryBit(value)) return eligibleBits.count(*bit);
+    auto *op = value.getDefiningOp();
+    if (!op) return false;
+    auto name = op->getName().getStringRef();
+    if (name != "comb.and" && name != "comb.or" && name != "comb.xor" && name != "comb.mux")
+      return false;
+    return llvm::all_of(op->getOperands(), [&](Value v) { return representable(v); });
+  }
+  void collect(Value value) {
+    if (representable(value)) {
+      factors.push_back(value);
+      return;
+    }
+    auto *op = value.getDefiningOp();
+    if (op && op->getName().getStringRef() == "comb.and")
+      for (Value operand : op->getOperands()) collect(operand);
+  }
+  std::string expression(Value value) {
+    if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
+      fields.insert(*bit);
+      return "plane" + std::to_string(*bit);
+    }
+    auto *op = value.getDefiningOp();
+    if (op && op->getName().getStringRef() == "hw.constant")
+      return op->getAttrOfType<IntegerAttr>("value").getValue().isZero()
+                 ? "std::uint64_t{0}" : "~std::uint64_t{0}";
+    if (!dependsOnEntry(value)) {
+      auto it = llvm::find(queries, value);
+      unsigned index = std::distance(queries.begin(), it);
+      if (it == queries.end()) queries.push_back(value);
+      return "query" + std::to_string(index);
+    }
+    llvm::SmallVector<std::string> operands;
+    for (Value operand : op->getOperands()) operands.push_back(expression(operand));
+    auto name = op->getName().getStringRef();
+    if (name == "comb.mux")
+      return "((" + operands[0] + " & " + operands[1] + ") | (~" + operands[0] + " & " + operands[2] + "))";
+    std::string result = "(";
+    for (unsigned i = 0; i < operands.size(); ++i) {
+      if (i) result += name == "comb.and" ? " & " : name == "comb.or" ? " | " : " ^ ";
+      result += operands[i];
+    }
+    return result + ")";
+  }
+  llvm::SmallVector<Value> factors, queries;
+  std::set<unsigned> fields;
+private:
+  Value entry;
+  std::set<unsigned> eligibleBits;
+  llvm::DenseMap<Value, bool> dependencies;
+};
+
+LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
+                         ArrayRef<Value> assumptions, llvm::raw_ostream &os) {
+  IRMapping mapping;
+  OwningOpRef<ModuleOp> copy(cast<ModuleOp>(original->clone(mapping)));
+  auto module = *copy->getOps<hw::HWModuleOp>().begin();
+  auto &body = module.getBody().front();
+  body.getTerminator()->setOperand(0, mapping.lookup(result));
+  auto name = (module.getName() + suffix).str();
+  module->setAttr(SymbolTable::getSymbolAttrName(), StringAttr::get(module.getContext(), name));
+  if (!assumptions.empty()) {
+    OpBuilder builder(&body, body.begin());
+    auto truth = builder.create<hw::ConstantOp>(module.getLoc(), llvm::APInt(1, 1));
+    for (Value factor : assumptions) mapping.lookup(factor).replaceAllUsesWith(truth);
+  }
+  PassManager pm(module.getContext());
+  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCSEPass());
+  if (failed(pm.run(*copy))) return failure();
+  return ExportCpp::exportCpp(*copy, os);
+}
+} // namespace
 
 LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
                                            llvm::raw_ostream &os,
@@ -45,7 +163,52 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
                           {"input_widths", std::move(widths)},
                           {"fields", llvm::json::Array{}},
                           {"mode", "scan"}};
-  os << originalOS.str();
+  std::string generated = originalOS.str();
+  llvm::raw_string_ostream generatedOS(generated);
+  auto result = body.getTerminator()->getOperand(0);
+  PredicateAnalysis analysis(body.getArgument(entryInput), fieldBits);
+  analysis.collect(result);
+  if (!analysis.factors.empty()) {
+    std::string filter = "~std::uint64_t{0}";
+    llvm::json::Array discharged;
+    for (Value factor : analysis.factors) {
+      filter += " & " + analysis.expression(factor);
+      std::string source;
+      llvm::raw_string_ostream sourceOS(source);
+      factor.print(sourceOS);
+      discharged.push_back(sourceOS.str());
+    }
+    if (failed(emitScalar(module, result, "_residual", analysis.factors, generatedOS)))
+      return failure();
+    for (auto indexed : llvm::enumerate(analysis.queries))
+      if (failed(emitScalar(module, indexed.value(), "_query" + std::to_string(indexed.index()), {}, generatedOS)))
+        return failure();
+    auto symbol = hwModule.getName().str();
+    generatedOS << "\nstatic inline std::uint64_t " << symbol << "_filter(";
+    bool comma = false;
+    auto parameter = [&](const std::string &name) {
+      if (comma) generatedOS << ", ";
+      generatedOS << "[[maybe_unused]] std::uint64_t " << name;
+      comma = true;
+    };
+    llvm::json::Array fields;
+    for (unsigned bit : analysis.fields) {
+      parameter("plane" + std::to_string(bit));
+      fields.push_back(bit);
+    }
+    for (unsigned i = 0; i < analysis.queries.size(); ++i)
+      parameter("query" + std::to_string(i));
+    generatedOS << ") {\n";
+    generatedOS << "  return " << filter << ";\n}\n";
+    plan["fields"] = std::move(fields);
+    plan["mode"] = "bitmap";
+    plan["filter"] = symbol + "_filter";
+    plan["residual"] = symbol + "_residual";
+    plan["filter_expression"] = filter;
+    plan["discharged"] = std::move(discharged);
+    plan["query_count"] = static_cast<int64_t>(analysis.queries.size());
+  }
+  os << generatedOS.str();
   planOS << llvm::formatv("{0:2}\n", llvm::json::Value(std::move(plan)));
   return success();
 }

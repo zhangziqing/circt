@@ -10,4 +10,5 @@ add_circt_translation_library(CIRCTExportCpp
   CIRCTHW
   MLIRIR
   MLIRTranslateLib
+  MLIRTransforms
 )
