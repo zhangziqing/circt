@@ -89,8 +89,9 @@ bool isMetadataOperation(Operation &op) {
 
 class FunctionEmitter {
 public:
-  FunctionEmitter(hw::HWModuleOp module, raw_ostream &os)
-      : module(module), os(os) {}
+  FunctionEmitter(hw::HWModuleOp module, raw_ostream &os,
+                  ArrayRef<unsigned> fieldWidths = {})
+      : module(module), os(os), fieldWidths(fieldWidths) {}
 
   LogicalResult run() {
     if (!isCXXIdentifier(module.getName())) {
@@ -134,6 +135,8 @@ public:
     inputIndex = 0;
     for (BlockArgument arg : body.getArguments())
       valueNames[arg] = "arg" + std::to_string(inputIndex++);
+    if (!fieldWidths.empty())
+      valueNames[body.getArgument(0)] = "columns.read(index)";
 
     std::string functionBody;
     raw_string_ostream bodyOS(functionBody);
@@ -152,19 +155,35 @@ public:
       return failure();
     }
 
-    auto outputWidth = static_cast<unsigned>(getSupportedWidth(result.getType()));
-    os << "#pragma once\n#include <cstdint>\n\nstatic inline std::uint64_t "
-       << module.getName() << "(";
+    auto outputWidth =
+        static_cast<unsigned>(getSupportedWidth(result.getType()));
+    os << "#pragma once\n#include <cstdint>\n";
+    if (!fieldWidths.empty())
+      os << "#include <cstddef>\n";
+    os << "\n";
+    if (fieldWidths.empty())
+      os << "static inline std::uint64_t " << module.getName() << "(";
+    else
+      os << "struct columns_" << module.getName()
+         << " {\n  template<class Columns>\n  std::uint64_t operator()("
+            "[[maybe_unused]] const Columns &columns, "
+            "[[maybe_unused]] std::size_t index";
     for (unsigned i = 0; i < inputIndex; ++i) {
+      if (!fieldWidths.empty() && i == 0)
+        continue;
       if (i)
         os << ", ";
       os << "std::uint64_t";
       if (!body.getArgument(i).use_empty())
         os << " input" << i;
     }
-    os << ") {\n";
+    os << (fieldWidths.empty() ? ") {\n" : ") const {\n");
     inputIndex = 0;
     for (BlockArgument arg : body.getArguments()) {
+      if (!fieldWidths.empty() && inputIndex == 0) {
+        ++inputIndex;
+        continue;
+      }
       auto width = static_cast<unsigned>(getSupportedWidth(arg.getType()));
       auto name = "arg" + std::to_string(inputIndex);
       if (arg.use_empty()) {
@@ -178,6 +197,8 @@ public:
     os << bodyOS.str();
     os << "  return " << resultName->second << " & "
        << maskForWidth(outputWidth) << ";\n}\n";
+    if (!fieldWidths.empty())
+      os << "};\n";
     return success();
   }
 
@@ -394,6 +415,26 @@ private:
       op->emitOpError("unsupported extract range for --emit-cpp");
       return failure();
     }
+    if (!fieldWidths.empty() &&
+        op->getOperand(0) == module.getBody().front().getArgument(0)) {
+      unsigned begin = 0;
+      bool comma = false;
+      for (auto field : llvm::enumerate(fieldWidths)) {
+        unsigned end = begin + field.value();
+        unsigned low = std::max<unsigned>(lowBit, begin);
+        unsigned high = std::min<unsigned>(lowBit + resultWidth, end);
+        if (low < high) {
+          if (comma)
+            expr << " | ";
+          comma = true;
+          expr << "(((columns.template field<" << field.index()
+               << ">(index) >> " << low - begin << ") & "
+               << maskForWidth(high - low) << ") << " << low - lowBit << ")";
+        }
+        begin = end;
+      }
+      return success();
+    }
     if (failed(emitReference(op, op->getOperand(0), expr)))
       return failure();
     expr << " >> " << lowBit;
@@ -456,6 +497,7 @@ private:
 
   hw::HWModuleOp module;
   raw_ostream &os;
+  ArrayRef<unsigned> fieldWidths;
   llvm::DenseMap<Value, std::string> valueNames;
   unsigned nextValue = 0;
 };
@@ -486,4 +528,24 @@ LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
     return failure();
   os << generatedOS.str();
   return success();
+}
+
+LogicalResult ExportCpp::exportCppColumns(ModuleOp module, raw_ostream &os,
+                                          ArrayRef<unsigned> fieldWidths) {
+  if (failed(exportCpp(module, llvm::nulls())))
+    return failure();
+  unsigned total = 0;
+  for (unsigned width : fieldWidths) {
+    if (width == 0 || width > 64 || total + width > 64)
+      return module.emitError("invalid C++ column width");
+    total += width;
+  }
+  auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
+  auto &body = hwModule.getBody().front();
+  if (fieldWidths.empty() || !body.getNumArguments() ||
+      total != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+    return module.emitError("column emission requires a complete Entry layout");
+  return FunctionEmitter(*module.getOps<hw::HWModuleOp>().begin(), os,
+                         fieldWidths)
+      .run();
 }

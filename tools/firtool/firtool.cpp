@@ -58,6 +58,7 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/PrettyStackTrace.h"
 #include "llvm/Support/SourceMgr.h"
@@ -186,8 +187,9 @@ static cl::opt<OutputFormatKind> outputFormat(
         clEnumValN(OutputSplitVerilog, "split-verilog",
                    "Emit Verilog (one file per module; specify "
                    "directory with -o=<dir>)"),
-        clEnumValN(OutputCpp, "emit-cpp",
-                   "Emit a restricted pure C++17 function from a scalar module"),
+        clEnumValN(
+            OutputCpp, "emit-cpp",
+            "Emit a restricted pure C++17 function from a scalar module"),
         clEnumValN(OutputDisabled, "disable-output", "Do not output anything")),
     cl::init(OutputVerilog), cl::cat(mainCategory));
 
@@ -200,6 +202,10 @@ static cl::opt<int> cppPredicateEntry(
     "cpp-predicate-entry",
     cl::desc("Entry input index for bitmap predicate analysis"), cl::init(-1),
     cl::cat(mainCategory));
+static cl::opt<std::string>
+    cppEntryLayout("cpp-entry-layout",
+                   cl::desc("Complete field layout for column C++ access"),
+                   cl::init(""), cl::cat(mainCategory));
 static cl::list<unsigned>
     cppPredicateBits("cpp-predicate-bits",
                      cl::desc("Eligible one-bit Entry field offsets"),
@@ -481,6 +487,13 @@ static LogicalResult processBuffer(
   bool predicateRequested = cppPredicateEntry.getNumOccurrences() ||
                             cppPredicateBits.getNumOccurrences() ||
                             cppPredicatePlan.getNumOccurrences();
+  if (!cppEntryLayout.empty() &&
+      (outputFormat != OutputCpp || cppPredicateBits.getNumOccurrences() ||
+       (predicateRequested && cppPredicateEntry != 0))) {
+    llvm::errs() << "column layout requires --emit-cpp and Entry port 0, "
+                    "without --cpp-predicate-bits\n";
+    return failure();
+  }
   if (predicateRequested &&
       (outputFormat != OutputCpp || cppPredicateEntry < 0 ||
        cppPredicatePlan.empty())) {
@@ -493,6 +506,20 @@ static LogicalResult processBuffer(
 
   if (outputFormat == OutputCpp) {
     auto outputTimer = ts.nest("Emit C++");
+    SmallVector<unsigned> fieldWidths;
+    std::string layoutText;
+    if (!cppEntryLayout.empty()) {
+      auto layout = MemoryBuffer::getFile(cppEntryLayout);
+      if (!layout) {
+        llvm::errs() << "Cannot read C++ Entry layout: "
+                     << layout.getError().message() << '\n';
+        return failure();
+      }
+      layoutText = (*layout)->getBuffer().str();
+      if (failed(ExportCpp::parseCppEntryLayout(*module, (*layout)->getBuffer(),
+                                                fieldWidths)))
+        return failure();
+    }
     if (predicateRequested) {
       std::string error;
       auto planFile = openOutputFile(cppPredicatePlan, &error);
@@ -502,12 +529,15 @@ static LogicalResult processBuffer(
       }
       if (failed(ExportCpp::exportCppPredicate(
               *module, (*outputFile)->os(), planFile->os(), cppPredicateEntry,
-              cppPredicateBits)))
+              cppPredicateBits, fieldWidths, layoutText)))
         return failure();
       planFile->keep();
     } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {
       return failure();
     }
+    if (!fieldWidths.empty() && failed(ExportCpp::exportCppColumns(
+                                    *module, (*outputFile)->os(), fieldWidths)))
+      return failure();
   }
 
   if (outputFormat == OutputIRFir || outputFormat == OutputIRHW ||
