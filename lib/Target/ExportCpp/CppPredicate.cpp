@@ -13,8 +13,6 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/SmallSet.h"
-#include "llvm/Support/JSON.h"
 #include <optional>
 #include <set>
 
@@ -87,26 +85,22 @@ public:
       for (Value operand : op->getOperands())
         collect(operand);
   }
-  std::string expression(Value value, llvm::ArrayRef<unsigned> columns = {}) {
+  std::string expression(Value value, llvm::ArrayRef<unsigned> columns) {
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
-      fields.insert(*bit);
-      if (!columns.empty()) {
-        unsigned offset = 0;
-        for (auto column : llvm::enumerate(columns)) {
-          if (offset == *bit)
-            return "current.template column<" + std::to_string(column.index()) +
-                   ">()";
-          offset += column.value();
-        }
-        llvm_unreachable("eligible bit must identify a one-bit column");
+      unsigned offset = 0;
+      for (auto column : llvm::enumerate(columns)) {
+        if (offset == *bit)
+          return "current.template column<" + std::to_string(column.index()) +
+                 ">()";
+        offset += column.value();
       }
-      return "plane" + std::to_string(*bit);
+      llvm_unreachable("eligible bit must identify a one-bit column");
     }
     auto *op = value.getDefiningOp();
     if (op && op->getName().getStringRef() == "hw.constant")
       return op->getAttrOfType<IntegerAttr>("value").getValue().isZero()
-                 ? (columns.empty() ? "std::uint64_t{0}" : "Mask{}")
-                 : (columns.empty() ? "~std::uint64_t{0}" : "all");
+                 ? "Mask{}"
+                 : "all";
     if (!dependsOnEntry(value)) {
       auto it = llvm::find(queries, value);
       unsigned index = std::distance(queries.begin(), it);
@@ -132,7 +126,6 @@ public:
     return result + ")";
   }
   llvm::SmallVector<Value> factors, queries;
-  std::set<unsigned> fields;
 
 private:
   Value entry;
@@ -171,154 +164,78 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
 }
 } // namespace
 
-LogicalResult ExportCpp::exportCppPredicate(
-    ModuleOp module, llvm::raw_ostream &os, llvm::raw_ostream &planOS,
-    unsigned entryInput, llvm::ArrayRef<unsigned> fieldBits,
-    llvm::ArrayRef<unsigned> columnWidths, bool contract, bool disableFilter) {
-  // Validate the complete original function before attempting an optimization.
+LogicalResult
+ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
+                              llvm::ArrayRef<unsigned> columnWidths,
+                              bool disableFilter) {
+  // Validate the complete function, including logic removed by factorization.
   std::string original;
   llvm::raw_string_ostream originalOS(original);
   if (failed(exportCpp(module, originalOS)))
     return failure();
+  if (failed(exportCppColumns(module, originalOS, columnWidths)))
+    return failure();
   auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
   auto &body = hwModule.getBody().front();
-  if (entryInput >= body.getNumArguments())
-    return hwModule.emitError("predicate Entry input is out of range");
-  auto entryWidth =
-      cast<IntegerType>(body.getArgument(entryInput).getType()).getWidth();
-  llvm::SmallVector<unsigned> layoutBits;
-  if (!columnWidths.empty()) {
-    if (entryInput != 0 || !fieldBits.empty())
-      return hwModule.emitError(
-          "column predicates require Entry port 0 and no bit list");
-    unsigned offset = 0;
-    for (unsigned width : columnWidths) {
-      if (width == 1)
-        layoutBits.push_back(offset);
-      offset += width;
-    }
-    fieldBits = layoutBits;
-  }
-  if (!body.getTerminator()->getOperand(0).getType().isInteger(1))
+  if (body.getNumArguments() == 0 || columnWidths.empty())
+    return hwModule.emitError("C++ predicate requires a typed Entry input");
+  auto result = body.getTerminator()->getOperand(0);
+  if (!result.getType().isInteger(1))
     return hwModule.emitError("predicate result must be one bit");
-  llvm::SmallSet<unsigned, 8> unique;
-  for (unsigned bit : fieldBits)
-    if (bit >= entryWidth || !unique.insert(bit).second)
-      return hwModule.emitError(
-          "predicate field bit is out of range or duplicated");
-
-  llvm::json::Array widths;
-  for (auto arg : body.getArguments())
-    widths.push_back(cast<IntegerType>(arg.getType()).getWidth());
-  llvm::json::Object plan{{"version", 1},
-                          {"module", hwModule.getName().str()},
-                          {"entry_input", entryInput},
-                          {"input_widths", std::move(widths)},
-                          {"fields", llvm::json::Array{}},
-                          {"mode", "scan"}};
+  llvm::SmallVector<unsigned> fieldBits;
+  unsigned offset = 0;
+  for (unsigned width : columnWidths) {
+    if (width == 1)
+      fieldBits.push_back(offset);
+    offset += width;
+  }
+  if (offset != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+    return hwModule.emitError(
+        "predicate Entry type does not match its packed port");
   std::string generated = originalOS.str();
   llvm::raw_string_ostream generatedOS(generated);
-  auto result = body.getTerminator()->getOperand(0);
-  PredicateAnalysis analysis(body.getArgument(entryInput), fieldBits);
-  // Appending the public helper suffixes to a trailing underscore would create
-  // reserved C++ identifiers. Preserve the valid original function in that
-  // case.
+  PredicateAnalysis analysis(body.getArgument(0), fieldBits);
+  // Avoid reserved C++ identifiers when helper suffixes follow an underscore.
   if (!disableFilter && !hwModule.getName().endswith("_"))
     analysis.collect(result);
+  auto symbol = hwModule.getName();
   if (!analysis.factors.empty()) {
-    std::string filter = columnWidths.empty() ? "~std::uint64_t{0}" : "all";
-    llvm::json::Array discharged;
-    for (Value factor : analysis.factors) {
+    std::string filter = "all";
+    for (Value factor : analysis.factors)
       filter += " & " + analysis.expression(factor, columnWidths);
-      std::string source;
-      llvm::raw_string_ostream sourceOS(source);
-      factor.print(sourceOS);
-      std::string location;
-      llvm::raw_string_ostream locationOS(location);
-      factor.getLoc().print(locationOS);
-      discharged.push_back(llvm::json::Object{{"expression", sourceOS.str()},
-                                              {"location", locationOS.str()}});
-    }
     if (failed(emitScalar(module, result, "_residual", analysis.factors,
                           generatedOS, columnWidths)))
       return failure();
-    for (auto indexed : llvm::enumerate(analysis.queries))
-      if (failed(emitScalar(module, indexed.value(),
-                            "_query" + std::to_string(indexed.index()), {},
+    for (auto query : llvm::enumerate(analysis.queries))
+      if (failed(emitScalar(module, query.value(),
+                            "_query" + std::to_string(query.index()), {},
                             generatedOS)))
         return failure();
-    auto symbol = hwModule.getName().str();
-    if (columnWidths.empty())
-      generatedOS << "\nstatic inline std::uint64_t " << symbol << "_filter(";
-    else
-      generatedOS << "\nstruct candidates_" << symbol
-                  << " {\n  template<class Columns>\n  typename Columns::Mask "
-                     "operator()([[maybe_unused]] const Columns &current";
-    bool comma = false;
-    auto parameter = [&](const std::string &name) {
-      if (comma)
-        generatedOS << ", ";
-      generatedOS << "[[maybe_unused]] std::uint64_t " << name;
-      comma = true;
-    };
-    llvm::json::Array fields;
-    for (unsigned bit : analysis.fields) {
-      if (columnWidths.empty()) {
-        parameter("plane" + std::to_string(bit));
-        fields.push_back(bit);
-      } else {
-        unsigned offset = 0;
-        for (auto column : llvm::enumerate(columnWidths)) {
-          if (offset == bit)
-            fields.push_back(column.index());
-          offset += column.value();
-        }
-      }
+    generatedOS << "\nstruct candidates_" << symbol
+                << " {\n  template<class Columns>\n  typename Columns::Mask "
+                   "operator()([[maybe_unused]] const Columns &current";
+    for (unsigned i = 1; i < body.getNumArguments(); ++i)
+      generatedOS << ", [[maybe_unused]] std::uint64_t input" << i;
+    generatedOS << ") const {\n    using Mask = typename Columns::Mask;\n"
+                   "    [[maybe_unused]] const auto all = ~Mask{};\n";
+    for (unsigned i = 0; i < analysis.queries.size(); ++i) {
+      generatedOS << "    const Mask query" << i << " = " << symbol << "_query"
+                  << i << "(0";
+      for (unsigned j = 1; j < body.getNumArguments(); ++j)
+        generatedOS << ", input" << j;
+      generatedOS << ") != 0 ? all : Mask{};\n";
     }
-    if (columnWidths.empty()) {
-      for (unsigned i = 0; i < analysis.queries.size(); ++i)
-        parameter("query" + std::to_string(i));
-      generatedOS << ") {\n";
-    } else {
-      for (unsigned i = 1; i < body.getNumArguments(); ++i)
-        generatedOS << ", [[maybe_unused]] std::uint64_t input" << i;
-      generatedOS << ") const {\n    using Mask = typename Columns::Mask;\n"
-                     "    [[maybe_unused]] const auto all = ~Mask{};\n";
-      for (unsigned i = 0; i < analysis.queries.size(); ++i) {
-        generatedOS << "    const Mask query" << i << " = " << symbol
-                    << "_query" << i << "(0";
-        for (unsigned j = 1; j < body.getNumArguments(); ++j)
-          generatedOS << ", input" << j;
-        generatedOS << ") != 0 ? all : Mask{};\n";
-      }
-    }
-    generatedOS << "  return " << filter << ";\n}\n";
-    if (!columnWidths.empty())
-      generatedOS << "};\n";
-    plan["fields"] = std::move(fields);
-    plan["mode"] = "bitmap";
-    plan["filter"] =
-        columnWidths.empty() ? symbol + "_filter" : "candidates_" + symbol;
-    plan["residual"] = symbol + "_residual";
-    plan["filter_expression"] = filter;
-    plan["discharged"] = std::move(discharged);
-    plan["query_count"] = static_cast<int64_t>(analysis.queries.size());
-  }
-  if (contract) {
-    auto symbol = hwModule.getName();
-    if (analysis.factors.empty()) {
-      generatedOS << "\nusing predicate_" << symbol << " = columns_" << symbol
-                  << ";\n";
-    } else {
-      generatedOS
-          << "\nstruct predicate_" << symbol << " : columns_" << symbol
-          << "_residual {\n  template<class Columns, class... Inputs>\n"
-             "  typename Columns::Mask candidates(const Columns &current, "
-             "Inputs... inputs) const {\n    return candidates_"
-          << symbol << "{}(current, inputs...);\n  }\n};\n";
-    }
+    generatedOS << "    return " << filter << ";\n  }\n};\n";
+    generatedOS
+        << "\nstruct predicate_" << symbol << " : columns_" << symbol
+        << "_residual {\n  template<class Columns, class... Inputs>\n"
+           "  typename Columns::Mask candidates(const Columns &current, "
+           "Inputs... inputs) const {\n    return candidates_"
+        << symbol << "{}(current, inputs...);\n  }\n};\n";
+  } else {
+    generatedOS << "\nusing predicate_" << symbol << " = columns_" << symbol
+                << ";\n";
   }
   os << generatedOS.str();
-  planOS << llvm::formatv("{0:2}\n", llvm::json::Value(std::move(plan)));
   return success();
 }

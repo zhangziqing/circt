@@ -198,10 +198,6 @@ static cl::opt<bool>
                  cl::desc("Run the verifier after each transformation pass"),
                  cl::init(true), cl::cat(mainCategory));
 
-static cl::opt<int> cppPredicateEntry(
-    "cpp-predicate-entry",
-    cl::desc("Entry input index for bitmap predicate analysis"), cl::init(-1),
-    cl::cat(mainCategory));
 static cl::opt<bool>
     cppPredicate("cpp-predicate",
                  cl::desc("Generate a C++ predicate contract from Entry IR"),
@@ -210,15 +206,6 @@ static cl::opt<bool>
     cppDisableFilter("cpp-disable-filter",
                      cl::desc("Keep the C++ predicate on the full scan path"),
                      cl::init(false), cl::cat(mainCategory));
-static cl::list<unsigned>
-    cppPredicateBits("cpp-predicate-bits",
-                     cl::desc("Eligible one-bit Entry field offsets"),
-                     cl::CommaSeparated, cl::cat(mainCategory));
-static cl::opt<std::string>
-    cppPredicatePlan("cpp-predicate-plan",
-                     cl::desc("Write the versioned bitmap predicate plan"),
-                     cl::init(""), cl::cat(mainCategory));
-
 static cl::list<std::string> inputAnnotationFilenames(
     "annotation-file", cl::desc("Optional input annotation file"),
     cl::CommaSeparated, cl::value_desc("filename"), cl::cat(mainCategory));
@@ -491,20 +478,10 @@ static LogicalResult processBuffer(
         return failure();
   }
 
-  bool predicateRequested = cppPredicateEntry.getNumOccurrences() ||
-                            cppPredicateBits.getNumOccurrences() ||
-                            cppPredicatePlan.getNumOccurrences();
-  if ((cppPredicate && (outputFormat != OutputCpp || predicateRequested)) ||
+  if ((cppPredicate && outputFormat != OutputCpp) ||
       (cppDisableFilter && !cppPredicate)) {
-    llvm::errs() << "C++ predicate contract requires --emit-cpp and Entry IR, "
-                    "without legacy predicate options\n";
-    return failure();
-  }
-  if (predicateRequested &&
-      (outputFormat != OutputCpp || cppPredicateEntry < 0 ||
-       cppPredicatePlan.empty())) {
-    llvm::errs() << "predicate analysis requires --emit-cpp, "
-                    "--cpp-predicate-entry and --cpp-predicate-plan\n";
+    llvm::errs()
+        << "C++ predicate contract requires --emit-cpp and --cpp-predicate\n";
     return failure();
   }
   if (failed(pm.run(module.get())))
@@ -520,27 +497,15 @@ static LogicalResult processBuffer(
         llvm::errs() << "C++ predicate contract requires a typed Entry input\n";
         return failure();
       }
-      if (failed(ExportCpp::exportCppPredicate(
-              *module, (*outputFile)->os(), llvm::nulls(), 0, {}, fieldWidths,
-              true, cppDisableFilter)))
+      if (failed(ExportCpp::exportCppPredicate(*module, (*outputFile)->os(),
+                                               fieldWidths, cppDisableFilter)))
         return failure();
-    } else if (predicateRequested) {
-      std::string error;
-      auto planFile = openOutputFile(cppPredicatePlan, &error);
-      if (!planFile) {
-        llvm::errs() << error << '\n';
-        return failure();
-      }
-      if (failed(ExportCpp::exportCppPredicate(
-              *module, (*outputFile)->os(), planFile->os(), cppPredicateEntry,
-              cppPredicateBits)))
-        return failure();
-      planFile->keep();
     } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {
       return failure();
     }
-    if (!fieldWidths.empty() && failed(ExportCpp::exportCppColumns(
-                                    *module, (*outputFile)->os(), fieldWidths)))
+    if (!cppPredicate && !fieldWidths.empty() &&
+        failed(ExportCpp::exportCppColumns(*module, (*outputFile)->os(),
+                                           fieldWidths)))
       return failure();
   }
 

@@ -1,6 +1,7 @@
 ; REQUIRES: verilator
 ; RUN: split-file %s %t
 ; RUN: firtool --format=fir --emit-cpp --cpp-predicate %t/predicate.fir -o %t/predicate.hpp
+; RUN: firtool --format=fir --emit-cpp --cpp-predicate %t/scan.fir -o %t/scan.hpp
 ; RUN: firtool --format=fir --disable-all-randomization %t/predicate.fir -o %t/predicate.sv
 ; RUN: env CCACHE_DISABLE=1 verilator --cc --exe --build -j 1 --Mdir %t/obj --top-module ColumnPredicate -CFLAGS "-std=c++17 -I%t" %t/predicate.sv %t/check.cpp -o %t/check
 ; RUN: %t/check
@@ -18,9 +19,19 @@ circuit ColumnPredicate :
     node z = entry.z
     connect result, and(and(x, or(y, enable)), lt(z, query))
 
+;--- scan.fir
+FIRRTL version 3.3.0
+circuit ColumnScan :
+  module ColumnScan :
+    input entry : {z : UInt<30>, y : UInt<1>, x : UInt<1>}
+    input query : UInt<30>
+    output result : UInt<1>
+    connect result, or(and(entry.x, lt(entry.z, query)), entry.y)
+
 ;--- check.cpp
 #include "VColumnPredicate.h"
 #include "predicate.hpp"
+#include "scan.hpp"
 #include <array>
 #include <bitset>
 #include <cstdint>
@@ -63,6 +74,8 @@ template<std::size_t N> bool check(VColumnPredicate &rtl) {
         bool reduced = candidates[i] &&
             predicate_ColumnPredicate{}(state, i, query, enable);
         if (original != rtl.result || reduced != rtl.result) return false;
+        auto scan = predicate_ColumnScan{}(state, i, query);
+        if (scan != ((state.x[i] && state.z[i] < query) || state.y[i])) return false;
       }
     }
   }

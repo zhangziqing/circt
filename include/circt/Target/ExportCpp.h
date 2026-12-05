@@ -35,15 +35,12 @@ mlir::LogicalResult exportCppColumns(mlir::ModuleOp module,
                                      llvm::raw_ostream &os,
                                      llvm::ArrayRef<unsigned> fieldWidths);
 
-/// Emit a predicate and a capacity-independent, versioned bitmap execution
-/// plan. The caller identifies the Entry port and eligible one-bit layout
-/// offsets.
-mlir::LogicalResult
-exportCppPredicate(mlir::ModuleOp module, llvm::raw_ostream &os,
-                   llvm::raw_ostream &planOS, unsigned entryInput,
-                   llvm::ArrayRef<unsigned> fieldBits,
-                   llvm::ArrayRef<unsigned> columnWidths = {},
-                   bool contract = false, bool disableFilter = false);
+/// Emit a predicate callable. Candidate filtering and full-scan fallback are
+/// selected by generated C++, not by a metadata protocol with the frontend.
+mlir::LogicalResult exportCppPredicate(mlir::ModuleOp module,
+                                       llvm::raw_ostream &os,
+                                       llvm::ArrayRef<unsigned> columnWidths,
+                                       bool disableFilter = false);
 
 } // namespace ExportCpp
 } // namespace circt
