@@ -10,7 +10,7 @@ namespace {
 using Group = llvm::SmallVector<unsigned>;
 // Static, deliberately coarse weights. Counts describe IR sites, not measured
 // execution frequencies. Full scans and cycle copies use the same unit weight.
-constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
+constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5, indexCost = 6;
 std::string member(StringRef name) {
   std::string result = "f_";
   for (unsigned char c : name)
@@ -51,6 +51,9 @@ int64_t cost(const Group &group, const ExportCpp::LayoutAnalysis &analysis) {
   }
   unsigned words = (width + 63) / 64;
   int64_t result = (reads.size() * loadCost + writes.size() * storeCost) * words;
+  for (unsigned i : group)
+    if (analysis.fields[i].indexed)
+      result += analysis.fields[i].writes.size() * (indexCost + (group.size() > 1 ? extractCost : 0));
   if (group.size() > 1) {
     result += accesses * extractCost;
     for (unsigned write : writes)
@@ -77,7 +80,7 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os)
       bool eligible = true;
       for (unsigned f : merged) {
         const auto &field = analysis.fields[f]; width += field.width;
-        eligible &= field.width != 1 && (!field.reads.empty() || !field.writes.empty());
+        eligible &= field.width != 1 && !field.uncertain && (!field.reads.empty() || !field.writes.empty());
       }
       if (!eligible || width > 128) continue;
       auto improvement = cost(groups[i], analysis) + cost(groups[i + 1], analysis) - cost(merged, analysis);

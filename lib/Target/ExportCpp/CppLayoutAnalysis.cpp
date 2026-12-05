@@ -113,6 +113,27 @@ FailureOr<ExportCpp::LayoutAnalysis> ExportCpp::analyzeCppLayout(ModuleOp module
         return;
       }
       auto name = op->getName().getStringRef();
+      if (name == "firrtl.subaccess") {
+        auto range = selection(op->getOperand(0), entry);
+        for (auto &field : analysis.fields)
+          if (!range || (field.offset < range->first + range->second && range->first < field.offset + field.width)) field.uncertain = true;
+      }
+      if (function.getName().startswith("StoragePredicate_") && name == "firrtl.eq") {
+        // Estimate the maintenance of potential scalar equality indices. The
+        // predicate exporter still decides which factors actually use them.
+        std::function<bool(Value)> depends = [&](Value value) {
+          if (value == entry) return true;
+          if (auto *def = value.getDefiningOp()) {
+            if (isa<firrtl::WireOp>(def)) return true;
+            return llvm::any_of(def->getOperands(), depends);
+          }
+          return false;
+        };
+        for (unsigned i = 0; i < 2; ++i)
+          if (auto range = selection(op->getOperand(i), entry); range && !depends(op->getOperand(1 - i)))
+            for (auto &field : analysis.fields)
+              if (range->first == field.offset && range->second == field.width && field.width > 1 && field.width <= 64) field.indexed = true;
+      }
       if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) || name == "firrtl.node" ||
           name == "firrtl.asUInt" || name == "firrtl.asSInt") return;
       bool copy = name == "firrtl.cat";

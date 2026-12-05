@@ -19,9 +19,8 @@
 namespace circt {
 namespace ExportCpp {
 
-/// Emit a self-contained C++17 function for a single, pure, scalar HW module.
-/// The supported integer width is 1 through 64 bits for ports and
-/// intermediates.
+/// Emit a self-contained C++17 function for a single, pure HW module. Wide
+/// values use the shared Bits runtime; existing narrow signatures are retained.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
 /// Shared bit-vector runtime, also used by generated storage layouts.

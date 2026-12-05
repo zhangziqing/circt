@@ -11,6 +11,8 @@ struct LayoutField {
   firrtl::FIRRTLBaseType type;
   unsigned offset, width;
   std::set<unsigned> reads, writes, computes;
+  bool indexed = false;
+  bool uncertain = false;
 };
 struct LayoutAnalysis {
   firrtl::FIRRTLBaseType entry;
