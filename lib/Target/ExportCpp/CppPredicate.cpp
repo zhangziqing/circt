@@ -189,7 +189,7 @@ public:
     std::set<unsigned> fields;
     for (const auto &node : nodes)
       if (node.column && !node.inputs.empty()) fields.insert(*node.column);
-    os << "  static constexpr bool indexed(std::size_t field) { return false";
+    os << "  static constexpr bool indexed([[maybe_unused]] std::size_t field) { return false";
     for (unsigned field : fields) os << " || field == " << field;
     os << "; }\n";
   }

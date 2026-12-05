@@ -89,6 +89,8 @@ bool isMetadataOperation(Operation &op) {
 
 bool requiresBits(hw::HWModuleOp module) {
   bool wide = false;
+  for (auto argument : module.getBody().front().getArguments())
+    if (auto integer = dyn_cast<IntegerType>(argument.getType())) wide |= integer.getWidth() > 64;
   module.walk([&](Operation *op) {
     for (Type type : op->getOperandTypes())
       if (auto integer = dyn_cast<IntegerType>(type)) wide |= integer.getWidth() > 64;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "CppLayoutAnalysis.h"
 #include "circt/Target/ExportCpp.h"
+#include "llvm/ADT/StringExtras.h"
 #include <numeric>
 
 using namespace circt;
@@ -10,6 +11,35 @@ using Group = llvm::SmallVector<unsigned>;
 // Static, deliberately coarse weights. Counts describe IR sites, not measured
 // execution frequencies. Full scans and cycle copies use the same unit weight.
 constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
+std::string member(StringRef name) {
+  std::string result = "f_";
+  for (unsigned char c : name)
+    if (llvm::isAlnum(c) && c != 'Z') result += c;
+    else result += "Z" + llvm::utohexstr(c);
+  return result;
+}
+std::string valueType(firrtl::FIRRTLBaseType type, llvm::raw_ostream &os, unsigned &next) {
+  if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
+    llvm::SmallVector<std::pair<std::string, std::string>> members;
+    for (auto field : bundle.getElements())
+      members.push_back({valueType(field.type, os, next), member(field.name.getValue())});
+    auto name = "Record" + std::to_string(next++);
+    os << "  struct " << name << " {\n";
+    for (auto &field : members) os << "    " << field.first << " " << field.second << "{};\n";
+    os << "  };\n";
+    return name;
+  }
+  if (auto vector = dyn_cast<firrtl::FVectorType>(type))
+    return "std::array<" + valueType(vector.getElementType(), os, next) + ", " + std::to_string(vector.getNumElements()) + ">";
+  return "intention::Bits<" + std::to_string(type.getBitWidthOrSentinel()) + (isa<firrtl::SIntType>(type) ? ", true>" : ">");
+}
+void valuePaths(firrtl::FIRRTLBaseType type, std::string path, llvm::SmallVectorImpl<std::string> &paths) {
+  if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
+    for (auto field : llvm::reverse(bundle.getElements())) valuePaths(field.type, path + "." + member(field.name.getValue()), paths);
+  } else if (auto vector = dyn_cast<firrtl::FVectorType>(type)) {
+    for (unsigned i = 0; i < vector.getNumElements(); ++i) valuePaths(vector.getElementType(), path + "[" + std::to_string(i) + "]", paths);
+  } else paths.push_back(std::move(path));
+}
 int64_t cost(const Group &group, const ExportCpp::LayoutAnalysis &analysis) {
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
@@ -56,6 +86,7 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os)
     if (!gain) break;
     groups[selected].append(groups[selected + 1]); groups.erase(groups.begin() + selected + 1);
   }
+  os << "#pragma once\n";
   exportCppRuntime(os);
   os << "#include <bitset>\n#include <utility>\n\nstruct layout_" << analysis.name << " {\n";
   os << "  using FieldWidths = std::integer_sequence<unsigned";
@@ -80,6 +111,66 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os)
   }
   array("groups", [&](unsigned i) { return groupOf[i]; });
   array("shifts", [&](unsigned i) { return shift[i]; });
+  unsigned width = *firrtl::getBitWidth(analysis.entry), next = 0;
+  os << "  static constexpr unsigned width = " << width << ";\n";
+  auto entryType = valueType(analysis.entry, os, next);
+  os << "  using Entry = " << entryType << ";\n";
+  llvm::SmallVector<std::string> paths;
+  valuePaths(analysis.entry, "value", paths);
+  os << "  static Entry unpack(const intention::Bits<width> &bits) {\n    Entry value{};\n";
+  for (auto f : llvm::enumerate(analysis.fields))
+    os << "    " << paths[f.index()] << " = bits.template slice<" << f.value().offset + f.value().width - 1
+       << ", " << f.value().offset << ">()" << (isa<firrtl::SIntType>(f.value().type) ? ".as_sint()" : "") << ";\n";
+  os << "    return value;\n  }\n  static intention::Bits<width> pack(const Entry &value) {\n    intention::Bits<width> bits;\n";
+  for (auto f : llvm::enumerate(analysis.fields))
+    os << "    bits = bits | intention::Bits<width>{" << paths[f.index()] << ".as_uint()}.shift_left(intention::Bits<64>{" << f.value().offset << "});\n";
+  os << "    return bits;\n  }\n";
+  llvm::SmallVector<unsigned> groupWidths;
+  for (auto &group : groups) {
+    unsigned bits = 0;
+    for (unsigned f : group) bits += analysis.fields[f].width;
+    groupWidths.push_back(bits);
+  }
+  os << "  inline static constexpr unsigned group_widths[" << groups.size() << "]{";
+  llvm::interleaveComma(groupWidths, os);
+  os << "};\n  template<std::size_t Entries> struct State {\n";
+  for (auto group : llvm::enumerate(groupWidths)) {
+    auto bits = group.value();
+    if (bits == 1) os << "    std::bitset<Entries>";
+    else if (bits <= 64) os << "    std::array<std::uint" << (bits <= 8 ? 8 : bits <= 16 ? 16 : bits <= 32 ? 32 : 64) << "_t, Entries>";
+    else os << "    std::array<intention::Bits<" << bits << ">, Entries>";
+    os << " group_" << group.index() << "{};\n";
+  }
+  os << "    template<std::size_t Group> auto &group() {\n      static_assert(Group < " << groups.size() << ", \"invalid physical group\");\n";
+  for (unsigned g = 0; g < groups.size(); ++g)
+    os << "      " << (g ? "else " : "") << "if constexpr (Group == " << g << ") return group_" << g << ";\n";
+  os << R"cpp(    }
+    template<std::size_t Group> const auto &group() const { return const_cast<State *>(this)->template group<Group>(); }
+    template<std::size_t Field> const auto &column() const {
+      static_assert(Field < field_count, "invalid logical field");
+      return group<groups[Field]>();
+    }
+    template<std::size_t Field> auto field(std::size_t index) const {
+      static_assert(Field < field_count, "invalid logical field");
+      using Result = std::conditional_t<(widths[Field] <= 64), std::uint64_t, intention::Bits<widths[Field]>>;
+      if (index >= Entries) return Result{};
+      auto bits = intention::Bits<group_widths[groups[Field]]>{group<groups[Field]>()[index]}
+        .template slice<shifts[Field] + widths[Field] - 1, shifts[Field]>();
+      if constexpr (widths[Field] <= 64) return bits.to_uint64();
+      else return bits;
+    }
+    template<std::size_t Field, class Value> void set(std::size_t index, Value value) {
+      static_assert(Field < field_count, "invalid logical field");
+      if (index >= Entries) return;
+      using GroupBits = intention::Bits<group_widths[groups[Field]]>;
+      const auto selected = GroupBits{~intention::Bits<widths[Field]>{0}}.shift_left(intention::Bits<64>{shifts[Field]});
+      const auto incoming = GroupBits{intention::Bits<widths[Field]>{value}}.shift_left(intention::Bits<64>{shifts[Field]});
+      const auto bits = (GroupBits{group<groups[Field]>()[index]} & ~selected) | incoming;
+      if constexpr (group_widths[groups[Field]] <= 64) group<groups[Field]>()[index] = bits.to_uint64();
+      else group<groups[Field]>()[index] = bits;
+    }
+  };
+)cpp";
   os << "};\n";
   return success();
 }

@@ -67,6 +67,12 @@ public:
     if constexpr (Words > 1) value_[1] = static_cast<std::uint64_t>(value >> 64);
     normalize();
   }
+  template<class Integer, std::enable_if_t<std::is_integral_v<Integer>, int> = 0>
+  constexpr explicit Bits(Integer value) : Bits(static_cast<__uint128_t>(value)) {
+    if constexpr (std::is_signed_v<Integer>)
+      if (value < 0) for (unsigned i = 2; i < Words; ++i) value_[i] = ~std::uint64_t{0};
+    normalize();
+  }
   template<unsigned Other, bool Sign> constexpr Bits(const Bits<Other, Sign> &other) {
     for (unsigned i = 0; i < Words; ++i) value_[i] = other.extendedWord(i);
     normalize();
