@@ -1,4 +1,4 @@
-//===- CppPredicate.cpp - Bitmap predicate decomposition ------------------===//
+//===- CppPredicate.cpp - Predicate graph scheduling ----------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -13,6 +13,7 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
+#include <algorithm>
 #include <optional>
 #include <set>
 
@@ -24,8 +25,14 @@ namespace {
 // particular, an Entry bit inside a mixed OR is not a necessary condition.
 class PredicateAnalysis {
 public:
-  PredicateAnalysis(Value entry, llvm::ArrayRef<unsigned> bits) : entry(entry) {
-    eligibleBits.insert(bits.begin(), bits.end());
+  PredicateAnalysis(Value entry, llvm::ArrayRef<unsigned> columns)
+      : entry(entry), columns(columns) {
+    unsigned offset = 0;
+    for (unsigned width : columns) {
+      if (width == 1)
+        eligibleBits.insert(offset);
+      offset += width;
+    }
   }
   bool dependsOnEntry(Value value) {
     if (value == entry)
@@ -76,61 +83,113 @@ public:
                         [&](Value v) { return representable(v); });
   }
   void collect(Value value) {
-    if (representable(value)) {
-      factors.push_back(value);
-      return;
-    }
     auto *op = value.getDefiningOp();
-    if (op && op->getName().getStringRef() == "comb.and")
+    if (op && op->getName().getStringRef() == "comb.and") {
       for (Value operand : op->getOperands())
         collect(operand);
+      return;
+    }
+    if (representable(value))
+      factors.push_back(value);
   }
-  std::string expression(Value value, llvm::ArrayRef<unsigned> columns) {
+  // Intern SSA values into a DAG. Query-only values are scalar nodes; Entry
+  // bits and Boolean operators produce masks. Shared nodes execute only once.
+  unsigned schedule(Value value) {
+    if (auto found = scheduled.find(value); found != scheduled.end())
+      return found->second;
+    Node node;
+    node.value = value;
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
       unsigned offset = 0;
       for (auto column : llvm::enumerate(columns)) {
-        if (offset == *bit)
-          return "current.template column<" + std::to_string(column.index()) +
-                 ">()";
+        if (offset == *bit) {
+          node.column = column.index();
+          node.cost = 1;
+          break;
+        }
         offset += column.value();
       }
-      llvm_unreachable("eligible bit must identify a one-bit column");
+    } else if (!dependsOnEntry(value)) {
+      node.query = queries.size();
+      queries.push_back(value);
+    } else {
+      for (Value operand : value.getDefiningOp()->getOperands()) {
+        unsigned input = schedule(operand);
+        node.inputs.push_back(input);
+        node.cost = std::max(node.cost, nodes[input].cost);
+      }
     }
-    auto *op = value.getDefiningOp();
-    if (op && op->getName().getStringRef() == "hw.constant")
-      return op->getAttrOfType<IntegerAttr>("value").getValue().isZero()
-                 ? "Mask{}"
-                 : "all";
-    if (!dependsOnEntry(value)) {
-      auto it = llvm::find(queries, value);
-      unsigned index = std::distance(queries.begin(), it);
-      if (it == queries.end())
-        queries.push_back(value);
-      return "query" + std::to_string(index);
+    unsigned index = nodes.size();
+    nodes.push_back(std::move(node));
+    scheduled[value] = index;
+    return index;
+  }
+  llvm::SmallVector<unsigned> plan() {
+    llvm::SmallVector<unsigned> roots;
+    for (Value factor : factors)
+      roots.push_back(schedule(factor));
+    // Necessary conjuncts may commute. Cheap scalar gates precede bitmap
+    // operations; dependencies within each factor retain topological order.
+    std::stable_sort(roots.begin(), roots.end(), [&](unsigned a, unsigned b) {
+      return nodes[a].cost < nodes[b].cost;
+    });
+    return roots;
+  }
+  std::string reference(unsigned index) {
+    if (auto query = nodes[index].query)
+      return "(query" + std::to_string(*query) + " != 0 ? all : Mask{})";
+    return "node" + std::to_string(index);
+  }
+  void emit(unsigned index, llvm::raw_ostream &os, StringRef symbol,
+            unsigned numInputs) {
+    if (!emitted.insert(index).second)
+      return;
+    const auto &node = nodes[index];
+    for (unsigned input : node.inputs)
+      emit(input, os, symbol, numInputs);
+    if (node.query) {
+      os << "    const auto query" << *node.query << " = " << symbol << "_query"
+         << *node.query << "(0";
+      for (unsigned i = 1; i < numInputs; ++i)
+        os << ", input" << i;
+      os << ");\n";
+      return;
     }
-    llvm::SmallVector<std::string> operands;
-    for (Value operand : op->getOperands())
-      operands.push_back(expression(operand, columns));
-    auto name = op->getName().getStringRef();
-    if (name == "comb.mux")
-      return "((" + operands[0] + " & " + operands[1] + ") | (~" + operands[0] +
-             " & " + operands[2] + "))";
-    std::string result = "(";
-    for (unsigned i = 0; i < operands.size(); ++i) {
+    os << "    const Mask node" << index << " = ";
+    if (node.column) {
+      os << "current.template column<" << *node.column << ">();\n";
+      return;
+    }
+    auto name = node.value.getDefiningOp()->getName().getStringRef();
+    if (name == "comb.mux") {
+      auto condition = reference(node.inputs[0]);
+      os << "((" << condition << " & " << reference(node.inputs[1]) << ") | (~"
+         << condition << " & " << reference(node.inputs[2]) << "));\n";
+      return;
+    }
+    for (unsigned i = 0; i < node.inputs.size(); ++i) {
       if (i)
-        result += name == "comb.and"  ? " & "
-                  : name == "comb.or" ? " | "
-                                      : " ^ ";
-      result += operands[i];
+        os << (name == "comb.and" ? " & " : name == "comb.or" ? " | " : " ^ ");
+      os << reference(node.inputs[i]);
     }
-    return result + ")";
+    os << ";\n";
   }
   llvm::SmallVector<Value> factors, queries;
 
 private:
+  struct Node {
+    Value value;
+    std::optional<unsigned> column, query;
+    llvm::SmallVector<unsigned> inputs;
+    unsigned cost = 0;
+  };
   Value entry;
+  llvm::ArrayRef<unsigned> columns;
   std::set<unsigned> eligibleBits;
   llvm::DenseMap<Value, bool> dependencies;
+  llvm::DenseMap<Value, unsigned> scheduled;
+  llvm::SmallVector<Node> nodes;
+  std::set<unsigned> emitted;
 };
 
 LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
@@ -182,27 +241,21 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
   auto result = body.getTerminator()->getOperand(0);
   if (!result.getType().isInteger(1))
     return hwModule.emitError("predicate result must be one bit");
-  llvm::SmallVector<unsigned> fieldBits;
   unsigned offset = 0;
-  for (unsigned width : columnWidths) {
-    if (width == 1)
-      fieldBits.push_back(offset);
+  for (unsigned width : columnWidths)
     offset += width;
-  }
   if (offset != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
     return hwModule.emitError(
         "predicate Entry type does not match its packed port");
   std::string generated = originalOS.str();
   llvm::raw_string_ostream generatedOS(generated);
-  PredicateAnalysis analysis(body.getArgument(0), fieldBits);
+  PredicateAnalysis analysis(body.getArgument(0), columnWidths);
   // Avoid reserved C++ identifiers when helper suffixes follow an underscore.
   if (!disableFilter && !hwModule.getName().endswith("_"))
     analysis.collect(result);
   auto symbol = hwModule.getName();
   if (!analysis.factors.empty()) {
-    std::string filter = "all";
-    for (Value factor : analysis.factors)
-      filter += " & " + analysis.expression(factor, columnWidths);
+    auto roots = analysis.plan();
     if (failed(emitScalar(module, result, "_residual", analysis.factors,
                           generatedOS, columnWidths)))
       return failure();
@@ -217,15 +270,13 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
     for (unsigned i = 1; i < body.getNumArguments(); ++i)
       generatedOS << ", [[maybe_unused]] std::uint64_t input" << i;
     generatedOS << ") const {\n    using Mask = typename Columns::Mask;\n"
-                   "    [[maybe_unused]] const auto all = ~Mask{};\n";
-    for (unsigned i = 0; i < analysis.queries.size(); ++i) {
-      generatedOS << "    const Mask query" << i << " = " << symbol << "_query"
-                  << i << "(0";
-      for (unsigned j = 1; j < body.getNumArguments(); ++j)
-        generatedOS << ", input" << j;
-      generatedOS << ") != 0 ? all : Mask{};\n";
+                   "    const auto all = ~Mask{};\n    Mask matches = all;\n";
+    for (unsigned root : roots) {
+      analysis.emit(root, generatedOS, symbol, body.getNumArguments());
+      generatedOS << "    matches &= " << analysis.reference(root)
+                  << ";\n    if (matches.none()) return matches;\n";
     }
-    generatedOS << "    return " << filter << ";\n  }\n};\n";
+    generatedOS << "    return matches;\n  }\n};\n";
     generatedOS
         << "\nstruct predicate_" << symbol << " : columns_" << symbol
         << "_residual {\n  template<class Columns, class... Inputs>\n"
