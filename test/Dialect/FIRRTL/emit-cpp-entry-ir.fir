@@ -6,7 +6,7 @@
 ; IR-SAME: %entry : i8
 ; CPP: static inline std::uint64_t TypedEntry(std::uint64_t input0, std::uint64_t input1)
 ; CPP: arg0 >> 0
-; CPP: arg0 >> 4
+; CPP: arg0 >> 7
 
 FIRRTL version 3.3.0
 circuit TypedEntry :

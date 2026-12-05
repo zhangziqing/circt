@@ -202,6 +202,14 @@ static cl::opt<int> cppPredicateEntry(
     "cpp-predicate-entry",
     cl::desc("Entry input index for bitmap predicate analysis"), cl::init(-1),
     cl::cat(mainCategory));
+static cl::opt<bool>
+    cppPredicate("cpp-predicate",
+                 cl::desc("Generate a C++ predicate contract from Entry IR"),
+                 cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool>
+    cppDisableFilter("cpp-disable-filter",
+                     cl::desc("Keep the C++ predicate on the full scan path"),
+                     cl::init(false), cl::cat(mainCategory));
 static cl::opt<std::string>
     cppEntryLayout("cpp-entry-layout",
                    cl::desc("Complete field layout for column C++ access"),
@@ -490,6 +498,13 @@ static LogicalResult processBuffer(
   bool predicateRequested = cppPredicateEntry.getNumOccurrences() ||
                             cppPredicateBits.getNumOccurrences() ||
                             cppPredicatePlan.getNumOccurrences();
+  if ((cppPredicate && (outputFormat != OutputCpp || predicateRequested ||
+                        !cppEntryLayout.empty())) ||
+      (cppDisableFilter && !cppPredicate)) {
+    llvm::errs() << "C++ predicate contract requires --emit-cpp and Entry IR, "
+                    "without legacy predicate options\n";
+    return failure();
+  }
   if (!cppEntryLayout.empty() &&
       (outputFormat != OutputCpp || cppPredicateBits.getNumOccurrences() ||
        (predicateRequested && cppPredicateEntry != 0))) {
@@ -510,8 +525,11 @@ static LogicalResult processBuffer(
   if (outputFormat == OutputCpp) {
     auto outputTimer = ts.nest("Emit C++");
     SmallVector<unsigned> fieldWidths;
+    if (failed(ExportCpp::getCppEntryWidths(*module, fieldWidths)))
+      return failure();
     std::string layoutText;
     if (!cppEntryLayout.empty()) {
+      fieldWidths.clear();
       auto layout = MemoryBuffer::getFile(cppEntryLayout);
       if (!layout) {
         llvm::errs() << "Cannot read C++ Entry layout: "
@@ -523,7 +541,16 @@ static LogicalResult processBuffer(
                                                 fieldWidths)))
         return failure();
     }
-    if (predicateRequested) {
+    if (cppPredicate) {
+      if (fieldWidths.empty()) {
+        llvm::errs() << "C++ predicate contract requires a typed Entry input\n";
+        return failure();
+      }
+      if (failed(ExportCpp::exportCppPredicate(
+              *module, (*outputFile)->os(), llvm::nulls(), 0, {}, fieldWidths,
+              "", true, cppDisableFilter)))
+        return failure();
+    } else if (predicateRequested) {
       std::string error;
       auto planFile = openOutputFile(cppPredicatePlan, &error);
       if (!planFile) {
@@ -532,7 +559,9 @@ static LogicalResult processBuffer(
       }
       if (failed(ExportCpp::exportCppPredicate(
               *module, (*outputFile)->os(), planFile->os(), cppPredicateEntry,
-              cppPredicateBits, fieldWidths, layoutText)))
+              cppPredicateBits,
+              cppEntryLayout.empty() ? ArrayRef<unsigned>{} : fieldWidths,
+              layoutText)))
         return failure();
       planFile->keep();
     } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {

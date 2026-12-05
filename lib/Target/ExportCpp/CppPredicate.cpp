@@ -174,7 +174,8 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
 LogicalResult ExportCpp::exportCppPredicate(
     ModuleOp module, llvm::raw_ostream &os, llvm::raw_ostream &planOS,
     unsigned entryInput, llvm::ArrayRef<unsigned> fieldBits,
-    llvm::ArrayRef<unsigned> columnWidths, llvm::StringRef layoutText) {
+    llvm::ArrayRef<unsigned> columnWidths, llvm::StringRef layoutText,
+    bool contract, bool disableFilter) {
   // Validate the complete original function before attempting an optimization.
   std::string original;
   llvm::raw_string_ostream originalOS(original);
@@ -216,7 +217,7 @@ LogicalResult ExportCpp::exportCppPredicate(
                           {"input_widths", std::move(widths)},
                           {"fields", llvm::json::Array{}},
                           {"mode", "scan"}};
-  if (!columnWidths.empty()) {
+  if (!columnWidths.empty() && !layoutText.empty()) {
     auto layout = llvm::json::parse(layoutText);
     if (!layout) {
       hwModule.emitError("invalid column layout: ")
@@ -234,7 +235,7 @@ LogicalResult ExportCpp::exportCppPredicate(
   // Appending the public helper suffixes to a trailing underscore would create
   // reserved C++ identifiers. Preserve the valid original function in that
   // case.
-  if (!hwModule.getName().endswith("_"))
+  if (!disableFilter && !hwModule.getName().endswith("_"))
     analysis.collect(result);
   if (!analysis.factors.empty()) {
     std::string filter = columnWidths.empty() ? "~std::uint64_t{0}" : "all";
@@ -314,6 +315,20 @@ LogicalResult ExportCpp::exportCppPredicate(
     plan["filter_expression"] = filter;
     plan["discharged"] = std::move(discharged);
     plan["query_count"] = static_cast<int64_t>(analysis.queries.size());
+  }
+  if (contract) {
+    auto symbol = hwModule.getName();
+    if (analysis.factors.empty()) {
+      generatedOS << "\nusing predicate_" << symbol << " = columns_" << symbol
+                  << ";\n";
+    } else {
+      generatedOS
+          << "\nstruct predicate_" << symbol << " : columns_" << symbol
+          << "_residual {\n  template<class Columns, class... Inputs>\n"
+             "  typename Columns::Mask candidates(const Columns &current, "
+             "Inputs... inputs) const {\n    return candidates_"
+          << symbol << "{}(current, inputs...);\n  }\n};\n";
+    }
   }
   os << generatedOS.str();
   planOS << llvm::formatv("{0:2}\n", llvm::json::Value(std::move(plan)));

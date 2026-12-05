@@ -90,7 +90,7 @@ ExportCpp::parseCppEntryLayout(ModuleOp module, llvm::StringRef text,
 namespace {
 LogicalResult collectEntryWidths(Type type, SmallVectorImpl<unsigned> &widths) {
   if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
-    for (auto field : bundle.getElements())
+    for (auto field : llvm::reverse(bundle.getElements()))
       if (field.isFlip || failed(collectEntryWidths(field.type, widths)))
         return failure();
     return success(!bundle.getElements().empty());
@@ -108,6 +108,33 @@ LogicalResult collectEntryWidths(Type type, SmallVectorImpl<unsigned> &widths) {
     return failure();
   widths.push_back(width);
   return success();
+}
+} // namespace
+
+namespace {
+Value unpackEntry(OpBuilder &builder, Location loc, Type type, Value packed,
+                  unsigned &offset) {
+  if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
+    SmallVector<Value> fields(bundle.getNumElements());
+    for (unsigned i = bundle.getNumElements(); i-- > 0;)
+      fields[i] =
+          unpackEntry(builder, loc, bundle.getElement(i).type, packed, offset);
+    return builder.create<firrtl::BundleCreateOp>(loc, bundle, fields);
+  }
+  if (auto vector = dyn_cast<firrtl::FVectorType>(type)) {
+    SmallVector<Value> elements;
+    for (unsigned i = 0; i < vector.getNumElements(); ++i)
+      elements.push_back(
+          unpackEntry(builder, loc, vector.getElementType(), packed, offset));
+    return builder.create<firrtl::VectorCreateOp>(loc, vector, elements);
+  }
+  auto width = cast<firrtl::FIRRTLBaseType>(type).getBitWidthOrSentinel();
+  Value bits = builder.create<firrtl::BitsPrimOp>(loc, packed,
+                                                  offset + width - 1, offset);
+  offset += width;
+  if (isa<firrtl::SIntType>(type))
+    bits = builder.create<firrtl::AsSIntPrimOp>(loc, bits);
+  return bits;
 }
 } // namespace
 
@@ -148,9 +175,14 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
   function->setAttr("portTypes", ArrayAttr::get(module.getContext(), types));
   entry.setType(packed);
   OpBuilder builder(function.getBodyBlock(), function.getBodyBlock()->begin());
+  SmallVector<OpOperand *> uses;
+  for (auto &use : entry.getUses())
+    uses.push_back(&use);
+  unsigned offset = 0;
   auto unpack =
-      builder.create<firrtl::BitCastOp>(function.getLoc(), original, entry);
-  entry.replaceAllUsesExcept(unpack.getResult(), unpack);
+      unpackEntry(builder, function.getLoc(), original, entry, offset);
+  for (auto *use : uses)
+    use->set(unpack);
   return success();
 }
 
