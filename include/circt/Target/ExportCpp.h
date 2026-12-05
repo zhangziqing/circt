@@ -23,6 +23,13 @@ namespace ExportCpp {
 /// intermediates.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
+/// Preserve the Entry type in IR and introduce its packed compatibility port
+/// before standard FIRRTL lowering. No external layout description is needed.
+mlir::LogicalResult prepareCppEntry(mlir::ModuleOp module);
+mlir::LogicalResult
+getCppEntryWidths(mlir::ModuleOp module,
+                  llvm::SmallVectorImpl<unsigned> &fieldWidths);
+
 /// Validate a complete, versioned layout for the first scalar input. Field IDs
 /// follow the leaf order; offsets describe only the packed compatibility ABI.
 mlir::LogicalResult

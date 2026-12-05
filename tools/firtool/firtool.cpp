@@ -379,6 +379,9 @@ static LogicalResult processBuffer(
   if (!module)
     return failure();
 
+  if (outputFormat == OutputCpp && failed(ExportCpp::prepareCppEntry(*module)))
+    return failure();
+
   if (verbosePassExecutions) {
     auto elapsed = std::chrono::duration<double>(
                        llvm::sys::TimePoint<>::clock::now() - parseStartTime) /

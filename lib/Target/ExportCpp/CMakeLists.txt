@@ -8,6 +8,7 @@ add_circt_translation_library(CIRCTExportCpp
 
   LINK_LIBS PUBLIC
   CIRCTComb
+  CIRCTFIRRTL
   CIRCTHW
   MLIRIR
   MLIRTranslateLib
