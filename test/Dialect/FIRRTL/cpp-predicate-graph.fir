@@ -23,6 +23,8 @@
 ; CHECK: matches &= [[SECOND]];
 ; CHECK-NOT: column<2>()
 ; CHECK: return matches;
+; CHECK-LABEL: struct predicate_PredicateDAG
+; CHECK-NEXT: static constexpr std::uint64_t indexed_fields = 0;
 
 FIRRTL version 3.3.0
 circuit PredicateDAG :

@@ -14,6 +14,8 @@
 ; INDEXED: if (matches.none()) return matches;
 ; INDEXED: const auto [[KEY:query[0-9]+]] = Indexed_query
 ; INDEXED-NEXT: const Mask {{node[0-9]+}} = current.template equal<0>([[KEY]]);
+; INDEXED-LABEL: struct predicate_Indexed
+; INDEXED-NEXT: static constexpr std::uint64_t indexed_fields = 1;
 ; DISABLED: using predicate_Indexed = columns_Indexed;
 ; WIDE-LABEL: static inline std::uint64_t Wide_query0(
 ; WIDE: return {{.*}} & ~std::uint64_t{0};

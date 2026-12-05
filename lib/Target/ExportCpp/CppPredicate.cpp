@@ -15,6 +15,7 @@
 #include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <set>
 
@@ -176,6 +177,13 @@ public:
     });
     return roots;
   }
+  uint64_t indexedFields() const {
+    uint64_t fields = 0;
+    for (const auto &node : nodes)
+      if (node.column && !node.inputs.empty())
+        fields |= uint64_t{1} << *node.column;
+    return fields;
+  }
   std::string reference(unsigned index) {
     if (auto query = nodes[index].query)
       return "(query" + std::to_string(*query) + " != 0 ? all : Mask{})";
@@ -330,7 +338,9 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
     generatedOS << "    return matches;\n  }\n};\n";
     generatedOS
         << "\nstruct predicate_" << symbol << " : columns_" << symbol
-        << "_residual {\n  template<class Columns, class... Inputs>\n"
+        << "_residual {\n  static constexpr std::uint64_t indexed_fields = "
+        << analysis.indexedFields()
+        << ";\n  template<class Columns, class... Inputs>\n"
            "  typename Columns::Mask candidates(const Columns &current, "
            "Inputs... inputs) const {\n    return candidates_"
         << symbol << "{}(current, inputs...);\n  }\n};\n";
