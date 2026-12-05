@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
@@ -65,6 +66,39 @@ public:
     }
     return std::nullopt;
   }
+  // Only complete layout leaves have an index. Slices, derived values and
+  // comparisons between two Entry-dependent expressions retain scalar logic.
+  std::optional<unsigned> entryColumn(Value value) {
+    unsigned width = cast<IntegerType>(value.getType()).getWidth();
+    unsigned offset = 0;
+    for (auto column : llvm::enumerate(columns)) {
+      if (width == column.value()) {
+        bool matches = true;
+        for (unsigned bit = 0; bit < width; ++bit)
+          matches &= entryBit(value, bit) == offset + bit;
+        if (matches)
+          return column.index();
+      }
+      offset += column.value();
+    }
+    return std::nullopt;
+  }
+  struct Equality {
+    unsigned column;
+    Value key;
+  };
+  std::optional<Equality> equality(Value value) {
+    auto compare = value.getDefiningOp<comb::ICmpOp>();
+    if (!compare || compare.getPredicate() != comb::ICmpPredicate::eq)
+      return std::nullopt;
+    for (unsigned i = 0; i < 2; ++i) {
+      auto key = compare->getOperand(1 - i);
+      if (!dependsOnEntry(key))
+        if (auto column = entryColumn(compare->getOperand(i)))
+          return Equality{*column, key};
+    }
+    return std::nullopt;
+  }
   bool representable(Value value) {
     if (!value.getType().isInteger(1))
       return false;
@@ -72,6 +106,8 @@ public:
       return true;
     if (auto bit = entryBit(value))
       return eligibleBits.count(*bit);
+    if (equality(value))
+      return true;
     auto *op = value.getDefiningOp();
     if (!op)
       return false;
@@ -93,7 +129,8 @@ public:
       factors.push_back(value);
   }
   // Intern SSA values into a DAG. Query-only values are scalar nodes; Entry
-  // bits and Boolean operators produce masks. Shared nodes execute only once.
+  // bits, indexed equalities and Boolean operators produce masks. Shared nodes
+  // execute only once; other Entry-dependent comparisons stay in residual IR.
   unsigned schedule(Value value) {
     if (auto found = scheduled.find(value); found != scheduled.end())
       return found->second;
@@ -112,6 +149,10 @@ public:
     } else if (!dependsOnEntry(value)) {
       node.query = queries.size();
       queries.push_back(value);
+    } else if (auto equal = equality(value)) {
+      node.column = equal->column;
+      node.inputs.push_back(schedule(equal->key));
+      node.cost = 2;
     } else {
       for (Value operand : value.getDefiningOp()->getOperands()) {
         unsigned input = schedule(operand);
@@ -128,8 +169,8 @@ public:
     llvm::SmallVector<unsigned> roots;
     for (Value factor : factors)
       roots.push_back(schedule(factor));
-    // Necessary conjuncts may commute. Cheap scalar gates precede bitmap
-    // operations; dependencies within each factor retain topological order.
+    // Necessary conjuncts may commute: scalar gates, then bitmaps, then hash
+    // lookups. Residual comparisons execute only on surviving candidates.
     std::stable_sort(roots.begin(), roots.end(), [&](unsigned a, unsigned b) {
       return nodes[a].cost < nodes[b].cost;
     });
@@ -157,7 +198,11 @@ public:
     }
     os << "    const Mask node" << index << " = ";
     if (node.column) {
-      os << "current.template column<" << *node.column << ">();\n";
+      if (node.inputs.empty())
+        os << "current.template column<" << *node.column << ">();\n";
+      else
+        os << "current.template equal<" << *node.column << ">(query"
+           << *nodes[node.inputs.front()].query << ");\n";
       return;
     }
     auto name = node.value.getDefiningOp()->getName().getStringRef();
@@ -200,6 +245,12 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
   auto module = *copy->getOps<hw::HWModuleOp>().begin();
   auto &body = module.getBody().front();
   body.getTerminator()->setOperand(0, mapping.lookup(result));
+  // Query keys may be wider than the original one-bit predicate output.
+  SmallVector<hw::ModulePort> ports(module.getModuleType().getPorts());
+  for (auto &port : ports)
+    if (port.dir == hw::ModulePort::Output)
+      port.type = result.getType();
+  module.setModuleType(hw::ModuleType::get(module.getContext(), ports));
   auto name = (module.getName() + suffix).str();
   module->setAttr(SymbolTable::getSymbolAttrName(),
                   StringAttr::get(module.getContext(), name));
