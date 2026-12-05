@@ -6,6 +6,8 @@ configure_file(CppRuntime.inc.in CppRuntime.inc @ONLY)
 add_circt_translation_library(CIRCTExportCpp
   ExportCpp.cpp
   CppBits.cpp
+  CppLayoutAnalysis.cpp
+  CppLayout.cpp
   CppPredicate.cpp
   CppColumns.cpp
 

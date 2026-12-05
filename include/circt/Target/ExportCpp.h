@@ -26,6 +26,7 @@ mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
 /// Shared bit-vector runtime, also used by generated storage layouts.
 void exportCppRuntime(llvm::raw_ostream &os);
+mlir::LogicalResult exportCppLayout(mlir::ModuleOp module, llvm::raw_ostream &os);
 mlir::LogicalResult exportCppBits(hw::HWModuleOp module, llvm::raw_ostream &os,
                                  llvm::ArrayRef<unsigned> fields = {});
 
