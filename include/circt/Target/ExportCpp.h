@@ -30,12 +30,6 @@ mlir::LogicalResult
 getCppEntryWidths(mlir::ModuleOp module,
                   llvm::SmallVectorImpl<unsigned> &fieldWidths);
 
-/// Validate a complete, versioned layout for the first scalar input. Field IDs
-/// follow the leaf order; offsets describe only the packed compatibility ABI.
-mlir::LogicalResult
-parseCppEntryLayout(mlir::ModuleOp module, llvm::StringRef text,
-                    llvm::SmallVectorImpl<unsigned> &fieldWidths);
-
 /// Emit a callable that reads fields from columns.field<FieldID>(index).
 mlir::LogicalResult exportCppColumns(mlir::ModuleOp module,
                                      llvm::raw_ostream &os,
@@ -44,11 +38,12 @@ mlir::LogicalResult exportCppColumns(mlir::ModuleOp module,
 /// Emit a predicate and a capacity-independent, versioned bitmap execution
 /// plan. The caller identifies the Entry port and eligible one-bit layout
 /// offsets.
-mlir::LogicalResult exportCppPredicate(
-    mlir::ModuleOp module, llvm::raw_ostream &os, llvm::raw_ostream &planOS,
-    unsigned entryInput, llvm::ArrayRef<unsigned> fieldBits,
-    llvm::ArrayRef<unsigned> columnWidths = {}, llvm::StringRef layoutText = "",
-    bool contract = false, bool disableFilter = false);
+mlir::LogicalResult
+exportCppPredicate(mlir::ModuleOp module, llvm::raw_ostream &os,
+                   llvm::raw_ostream &planOS, unsigned entryInput,
+                   llvm::ArrayRef<unsigned> fieldBits,
+                   llvm::ArrayRef<unsigned> columnWidths = {},
+                   bool contract = false, bool disableFilter = false);
 
 } // namespace ExportCpp
 } // namespace circt

@@ -174,8 +174,7 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
 LogicalResult ExportCpp::exportCppPredicate(
     ModuleOp module, llvm::raw_ostream &os, llvm::raw_ostream &planOS,
     unsigned entryInput, llvm::ArrayRef<unsigned> fieldBits,
-    llvm::ArrayRef<unsigned> columnWidths, llvm::StringRef layoutText,
-    bool contract, bool disableFilter) {
+    llvm::ArrayRef<unsigned> columnWidths, bool contract, bool disableFilter) {
   // Validate the complete original function before attempting an optimization.
   std::string original;
   llvm::raw_string_ostream originalOS(original);
@@ -217,17 +216,6 @@ LogicalResult ExportCpp::exportCppPredicate(
                           {"input_widths", std::move(widths)},
                           {"fields", llvm::json::Array{}},
                           {"mode", "scan"}};
-  if (!columnWidths.empty() && !layoutText.empty()) {
-    auto layout = llvm::json::parse(layoutText);
-    if (!layout) {
-      hwModule.emitError("invalid column layout: ")
-          << llvm::toString(layout.takeError());
-      return failure();
-    }
-    plan["version"] = 2;
-    plan["layout"] = std::move(*layout);
-    plan["columns"] = "columns_" + hwModule.getName().str();
-  }
   std::string generated = originalOS.str();
   llvm::raw_string_ostream generatedOS(generated);
   auto result = body.getTerminator()->getOperand(0);

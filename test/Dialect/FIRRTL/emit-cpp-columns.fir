@@ -1,13 +1,10 @@
 ; RUN: split-file %s %t
-; RUN: firtool --emit-cpp --cpp-entry-layout=%t/layout.json --cpp-predicate-entry=0 --cpp-predicate-plan=%t/plan.json %t/predicate.fir -o %t/predicate.hpp
+; RUN: firtool --emit-cpp --cpp-predicate %t/predicate.fir -o %t/predicate.hpp
 ; RUN: FileCheck %s --check-prefix=CPP < %t/predicate.hpp
-; RUN: FileCheck %s --check-prefix=PLAN < %t/plan.json
-; RUN: firtool --emit-cpp --cpp-entry-layout=%t/layout.json %t/predicate.fir -o %t/ordinary.hpp
+; RUN: firtool --emit-cpp %t/predicate.fir -o %t/ordinary.hpp
 ; RUN: FileCheck %s --check-prefix=ORIGINAL < %t/ordinary.hpp
-; RUN: not firtool --emit-cpp --cpp-entry-layout=%t/gap.json %t/predicate.fir 2>&1 | FileCheck %s --check-prefix=BAD
-; RUN: not firtool --emit-cpp --cpp-entry-layout=%t/duplicate.json %t/predicate.fir 2>&1 | FileCheck %s --check-prefix=BAD
-; RUN: not firtool --emit-cpp --cpp-entry-layout=%t/layout.json --cpp-predicate-entry=0 --cpp-predicate-bits=0 --cpp-predicate-plan=%t/unused.json %t/predicate.fir 2>&1 | FileCheck %s --check-prefix=OPTIONS
-; RUN: not firtool --cpp-entry-layout=%t/layout.json %t/predicate.fir 2>&1 | FileCheck %s --check-prefix=OPTIONS
+; RUN: firtool --emit-cpp --cpp-predicate --cpp-disable-filter %t/predicate.fir | FileCheck %s --check-prefix=SCAN
+; RUN: not firtool --emit-cpp --cpp-disable-filter %t/predicate.fir 2>&1 | FileCheck %s --check-prefix=OPTIONS
 ; CPP-LABEL: struct columns_ColumnPredicate_residual
 ; CPP-NOT: columns.read
 ; CPP-NOT: field<0>
@@ -25,42 +22,22 @@
 ; ORIGINAL: field<0>(index)
 ; ORIGINAL: field<1>(index)
 ; ORIGINAL: field<2>(index)
-; PLAN-DAG: "version": 2
-; PLAN-DAG: "filter": "candidates_ColumnPredicate"
-; PLAN-DAG: "columns": "columns_ColumnPredicate"
-; PLAN-DAG: "mode": "bitmap"
-; PLAN-DAG: "path": [
-; BAD: invalid C++ Entry layout
-; OPTIONS: column layout requires --emit-cpp and Entry port 0
+; CPP: struct predicate_ColumnPredicate : columns_ColumnPredicate_residual
+; SCAN-NOT: _residual
+; SCAN-NOT: struct candidates_
+; SCAN: using predicate_ColumnPredicate = columns_ColumnPredicate;
+; OPTIONS: C++ predicate contract requires --emit-cpp
 
 ;--- predicate.fir
 FIRRTL version 3.3.0
 circuit ColumnPredicate :
   module ColumnPredicate :
-    input entry : UInt<32>
+    input entry : {z : UInt<30>, y : UInt<1>, x : UInt<1>}
     input query : UInt<30>
     input enable : UInt<1>
     output result : UInt<1>
-    node x = bits(entry, 0, 0)
-    node y = bits(entry, 1, 1)
-    node z = bits(entry, 31, 2)
+    node x = entry.x
+    node y = entry.y
+    node z = entry.z
     connect result, and(and(x, or(y, enable)), lt(z, query))
 
-;--- layout.json
-{"version":1,"packing":"lsb-first","input_width":32,"fields":[
-  {"id":0,"path":[{"field":"x"}],"offset":0,"width":1,"signed":false},
-  {"id":1,"path":[{"field":"y"}],"offset":1,"width":1,"signed":false},
-  {"id":2,"path":[{"field":"z"}],"offset":2,"width":30,"signed":false}
-]}
-
-;--- gap.json
-{"version":1,"packing":"lsb-first","input_width":32,"fields":[
-  {"id":0,"path":[{"field":"x"}],"offset":0,"width":1,"signed":false},
-  {"id":1,"path":[{"field":"z"}],"offset":2,"width":30,"signed":false}
-]}
-
-;--- duplicate.json
-{"version":1,"packing":"lsb-first","input_width":32,"fields":[
-  {"id":0,"path":[{"field":"x"}],"offset":0,"width":1,"signed":false},
-  {"id":1,"path":[{"field":"x"}],"offset":1,"width":31,"signed":false}
-]}
