@@ -58,6 +58,7 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/PrettyStackTrace.h"
 #include "llvm/Support/SourceMgr.h"
@@ -186,8 +187,9 @@ static cl::opt<OutputFormatKind> outputFormat(
         clEnumValN(OutputSplitVerilog, "split-verilog",
                    "Emit Verilog (one file per module; specify "
                    "directory with -o=<dir>)"),
-        clEnumValN(OutputCpp, "emit-cpp",
-                   "Emit a restricted pure C++17 function from a scalar module"),
+        clEnumValN(
+            OutputCpp, "emit-cpp",
+            "Emit a restricted pure C++17 function from a scalar module"),
         clEnumValN(OutputDisabled, "disable-output", "Do not output anything")),
     cl::init(OutputVerilog), cl::cat(mainCategory));
 
@@ -196,6 +198,14 @@ static cl::opt<bool>
                  cl::desc("Run the verifier after each transformation pass"),
                  cl::init(true), cl::cat(mainCategory));
 
+static cl::opt<bool>
+    cppPredicate("cpp-predicate",
+                 cl::desc("Generate a C++ predicate contract from Entry IR"),
+                 cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool>
+    cppDisableFilter("cpp-disable-filter",
+                     cl::desc("Keep the C++ predicate on the full scan path"),
+                     cl::init(false), cl::cat(mainCategory));
 static cl::list<std::string> inputAnnotationFilenames(
     "annotation-file", cl::desc("Optional input annotation file"),
     cl::CommaSeparated, cl::value_desc("filename"), cl::cat(mainCategory));
@@ -360,6 +370,9 @@ static LogicalResult processBuffer(
   if (!module)
     return failure();
 
+  if (outputFormat == OutputCpp && failed(ExportCpp::prepareCppEntry(*module)))
+    return failure();
+
   if (verbosePassExecutions) {
     auto elapsed = std::chrono::duration<double>(
                        llvm::sys::TimePoint<>::clock::now() - parseStartTime) /
@@ -465,12 +478,34 @@ static LogicalResult processBuffer(
         return failure();
   }
 
+  if ((cppPredicate && outputFormat != OutputCpp) ||
+      (cppDisableFilter && !cppPredicate)) {
+    llvm::errs()
+        << "C++ predicate contract requires --emit-cpp and --cpp-predicate\n";
+    return failure();
+  }
   if (failed(pm.run(module.get())))
     return failure();
 
   if (outputFormat == OutputCpp) {
     auto outputTimer = ts.nest("Emit C++");
-    if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os())))
+    SmallVector<unsigned> fieldWidths;
+    if (failed(ExportCpp::getCppEntryWidths(*module, fieldWidths)))
+      return failure();
+    if (cppPredicate) {
+      if (fieldWidths.empty()) {
+        llvm::errs() << "C++ predicate contract requires a typed Entry input\n";
+        return failure();
+      }
+      if (failed(ExportCpp::exportCppPredicate(*module, (*outputFile)->os(),
+                                               fieldWidths, cppDisableFilter)))
+        return failure();
+    } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {
+      return failure();
+    }
+    if (!cppPredicate && !fieldWidths.empty() &&
+        failed(ExportCpp::exportCppColumns(*module, (*outputFile)->os(),
+                                           fieldWidths)))
       return failure();
   }
 
