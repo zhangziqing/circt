@@ -33,7 +33,7 @@ LogicalResult collectEntryWidths(Type type, SmallVectorImpl<unsigned> &widths) {
   if (!isa<firrtl::UIntType, firrtl::SIntType>(type))
     return failure();
   auto width = cast<firrtl::FIRRTLBaseType>(type).getBitWidthOrSentinel();
-  if (width < 1 || width > 64)
+  if (width < 1)
     return failure();
   widths.push_back(width);
   return success();
@@ -85,7 +85,7 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
            firrtl::FVectorType>(entry.getType()))
     return success(); // Let the ordinary exporter diagnose unsupported ports.
   if (auto integer = dyn_cast<firrtl::IntType>(entry.getType()))
-    if (integer.getWidthOrSentinel() < 1 || integer.getWidthOrSentinel() > 64)
+    if (integer.getWidthOrSentinel() < 1)
       return success();
   SmallVector<unsigned> widths;
   if (failed(collectEntryWidths(entry.getType(), widths)))
@@ -93,8 +93,8 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
         "C++ Entry requires nonempty passive integer fields with known widths");
   auto original = cast<firrtl::FIRRTLBaseType>(entry.getType());
   auto width = firrtl::getBitWidth(original);
-  if (!width || *width < 1 || *width > 64)
-    return function.emitError("C++ Entry must fit in 64 bits");
+  if (!width || *width < 1)
+    return function.emitError("C++ Entry must have a positive known width");
   module->setAttr("cpp.entry_type", TypeAttr::get(original));
   auto packed = firrtl::UIntType::get(module.getContext(), *width);
   if (original == packed)

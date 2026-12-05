@@ -87,6 +87,17 @@ bool isMetadataOperation(Operation &op) {
   return op.getName().getStringRef() == "om.class";
 }
 
+bool requiresBits(hw::HWModuleOp module) {
+  bool wide = false;
+  module.walk([&](Operation *op) {
+    for (Type type : op->getOperandTypes())
+      if (auto integer = dyn_cast<IntegerType>(type)) wide |= integer.getWidth() > 64;
+    for (Type type : op->getResultTypes())
+      if (auto integer = dyn_cast<IntegerType>(type)) wide |= integer.getWidth() > 64;
+  });
+  return wide;
+}
+
 class FunctionEmitter {
 public:
   FunctionEmitter(hw::HWModuleOp module, raw_ostream &os,
@@ -524,6 +535,10 @@ LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
 
   std::string generatedCode;
   raw_string_ostream generatedOS(generatedCode);
+  if (!isCXXIdentifier(modules.front().getName()))
+    return modules.front().emitError("top module name is not a supported C++ identifier: '") << modules.front().getName() << "'";
+  if (requiresBits(modules.front()))
+    return exportCppBits(modules.front(), os);
   if (failed(FunctionEmitter(modules.front(), generatedOS).run()))
     return failure();
   os << generatedOS.str();
@@ -536,7 +551,7 @@ LogicalResult ExportCpp::exportCppColumns(ModuleOp module, raw_ostream &os,
     return failure();
   unsigned total = 0;
   for (unsigned width : fieldWidths) {
-    if (width == 0 || width > 64 || total + width > 64)
+    if (width == 0)
       return module.emitError("invalid C++ column width");
     total += width;
   }
@@ -545,6 +560,8 @@ LogicalResult ExportCpp::exportCppColumns(ModuleOp module, raw_ostream &os,
   if (fieldWidths.empty() || !body.getNumArguments() ||
       total != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
     return module.emitError("column emission requires a complete Entry layout");
+  if (requiresBits(hwModule))
+    return exportCppBits(hwModule, os, fieldWidths);
   return FunctionEmitter(*module.getOps<hw::HWModuleOp>().begin(), os,
                          fieldWidths)
       .run();

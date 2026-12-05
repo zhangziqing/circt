@@ -71,6 +71,7 @@ public:
   // comparisons between two Entry-dependent expressions retain scalar logic.
   std::optional<unsigned> entryColumn(Value value) {
     unsigned width = cast<IntegerType>(value.getType()).getWidth();
+    if (width > 64) return std::nullopt; // Wide equality retains the Bits residual.
     unsigned offset = 0;
     for (auto column : llvm::enumerate(columns)) {
       if (width == column.value()) {
@@ -180,9 +181,17 @@ public:
   uint64_t indexedFields() const {
     uint64_t fields = 0;
     for (const auto &node : nodes)
-      if (node.column && !node.inputs.empty())
+      if (node.column && *node.column < 64 && !node.inputs.empty())
         fields |= uint64_t{1} << *node.column;
     return fields;
+  }
+  void emitIndexedFields(llvm::raw_ostream &os) const {
+    std::set<unsigned> fields;
+    for (const auto &node : nodes)
+      if (node.column && !node.inputs.empty()) fields.insert(*node.column);
+    os << "  static constexpr bool indexed(std::size_t field) { return false";
+    for (unsigned field : fields) os << " || field == " << field;
+    os << "; }\n";
   }
   std::string reference(unsigned index) {
     if (auto query = nodes[index].query)
@@ -198,7 +207,10 @@ public:
       emit(input, os, symbol, numInputs);
     if (node.query) {
       os << "    const auto query" << *node.query << " = " << symbol << "_query"
-         << *node.query << "(0";
+         << *node.query << "(";
+      auto width = cast<IntegerType>(entry.getType()).getWidth();
+      if (width <= 64) os << "0";
+      else os << "intention::Bits<" << width << ">{0}";
       for (unsigned i = 1; i < numInputs; ++i)
         os << ", input" << i;
       os << ");\n";
@@ -326,8 +338,13 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
     generatedOS << "\nstruct candidates_" << symbol
                 << " {\n  template<class Columns>\n  typename Columns::Mask "
                    "operator()([[maybe_unused]] const Columns &current";
-    for (unsigned i = 1; i < body.getNumArguments(); ++i)
-      generatedOS << ", [[maybe_unused]] std::uint64_t input" << i;
+    for (unsigned i = 1; i < body.getNumArguments(); ++i) {
+      unsigned width = cast<IntegerType>(body.getArgument(i).getType()).getWidth();
+      generatedOS << ", [[maybe_unused]] ";
+      if (width <= 64) generatedOS << "std::uint64_t";
+      else generatedOS << "intention::Bits<" << width << ">";
+      generatedOS << " input" << i;
+    }
     generatedOS << ") const {\n    using Mask = typename Columns::Mask;\n"
                    "    const auto all = ~Mask{};\n    Mask matches = all;\n";
     for (unsigned root : roots) {
@@ -339,8 +356,9 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
     generatedOS
         << "\nstruct predicate_" << symbol << " : columns_" << symbol
         << "_residual {\n  static constexpr std::uint64_t indexed_fields = "
-        << analysis.indexedFields()
-        << ";\n  template<class Columns, class... Inputs>\n"
+        << analysis.indexedFields() << ";\n";
+    analysis.emitIndexedFields(generatedOS);
+    generatedOS << "  template<class Columns, class... Inputs>\n"
            "  typename Columns::Mask candidates(const Columns &current, "
            "Inputs... inputs) const {\n    return candidates_"
         << symbol << "{}(current, inputs...);\n  }\n};\n";
