@@ -4,12 +4,15 @@
 ; RUN: not firtool --format=fir --emit-cpp %t/stateful.fir 2>&1 | FileCheck %s --check-prefix=STATEFUL
 ; RUN: not firtool --format=fir --emit-cpp %t/division.fir 2>&1 | FileCheck %s --check-prefix=DIVISION
 ; RUN: not firtool --format=fir --emit-cpp %t/width.fir 2>&1 | FileCheck %s --check-prefix=WIDTH
+; RUN: not firtool --emit-cpp --cpp-disable-filter %t/keyword.fir 2>&1 | FileCheck %s --check-prefix=OPTIONS
+; RUN: not firtool --cpp-predicate %t/keyword.fir 2>&1 | FileCheck %s --check-prefix=OPTIONS
 
 ; KEYWORD: top module name is not a supported C++ identifier: 'class'
 ; NAMESPACE: top module name is not a supported C++ identifier: 'std'
 ; STATEFUL: unsupported input type for --emit-cpp: '!seq.clock'
 ; DIVISION: 'comb.divu' op unsupported by --emit-cpp; operand types are 'i8', 'i8'; result types are 'i8'
 ; WIDTH: unsupported input type for --emit-cpp: 'i65'
+; OPTIONS: C++ predicate contract requires --emit-cpp
 
 ;--- keyword.fir
 FIRRTL version 3.3.0
