@@ -40,4 +40,3 @@ circuit ColumnPredicate :
     node y = entry.y
     node z = entry.z
     connect result, and(and(x, or(y, enable)), lt(z, query))
-
