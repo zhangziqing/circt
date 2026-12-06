@@ -7,6 +7,7 @@ add_circt_translation_library(CIRCTExportCpp
   NativeEmitter.cpp
   FunctionEmitter.cpp
   StorageAnalysis.cpp
+  StorageLayout.cpp
   StorageEmitter.cpp
   Predicate.cpp
   Entry.cpp
