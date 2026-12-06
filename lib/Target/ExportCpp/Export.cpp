@@ -10,6 +10,13 @@ using namespace circt;
 using namespace llvm;
 using namespace mlir;
 
+void ExportCpp::emitBitsRuntime(llvm::raw_ostream &os) {
+  static constexpr const char runtime[] =
+#include "Runtime.inc"
+      ;
+  os << runtime << "\n";
+}
+
 namespace {
 bool isMetadataOperation(Operation &op) {
   // FIRRTL lowering retains this documentation-only object-model declaration.

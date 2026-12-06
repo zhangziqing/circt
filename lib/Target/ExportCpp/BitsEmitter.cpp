@@ -130,7 +130,7 @@ static LogicalResult emitBitsFunction(hw::HWModuleOp module,
   }
   auto result = output->getOperand(0);
   if (!names.count(result)) return output->emitError("output value was not emitted");
-  ExportCpp::emitRuntime(os);
+  ExportCpp::emitBitsRuntime(os);
   os << "\n#pragma once\n";
   if (!entry) os << "static inline " << abi(width(result)) << " " << module.getName() << "(";
   else os << "struct columns_" << module.getName() << " {\n  template<class Columns>\n  "

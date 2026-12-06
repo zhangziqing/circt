@@ -16,7 +16,7 @@ namespace circt::ExportCpp {
 struct EntrySchema;
 struct LayoutPlan;
 
-void emitRuntime(llvm::raw_ostream &os);
+void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
                                 const EntrySchema *entry = nullptr);
 mlir::LogicalResult emitFunction(hw::HWModuleOp module, llvm::raw_ostream &os,

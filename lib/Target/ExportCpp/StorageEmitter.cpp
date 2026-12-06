@@ -52,7 +52,7 @@ LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
                                       llvm::raw_ostream &os) {
   const auto &groups = layout.groups;
   os << "#pragma once\n";
-  emitRuntime(os);
+  emitBitsRuntime(os);
   os << "#include <bitset>\n#include <utility>\n\nstruct layout_" << name << " {\n";
   os << "  using FieldWidths = std::integer_sequence<unsigned";
   for (auto &field : entry.fields) os << ", " << field.width;
