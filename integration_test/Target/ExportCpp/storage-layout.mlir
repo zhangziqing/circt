@@ -1,5 +1,6 @@
 // RUN: split-file %s %t
-// RUN: firtool --emit-cpp --cpp-storage-layout %CIRCT_SOURCE%/test/Dialect/FIRRTL/cpp-storage-layout.fir -o %t/layout.hpp
+// RUN: split-file %CIRCT_SOURCE%/test/Dialect/FIRRTL/cpp-storage-layout.fir %t/layout
+// RUN: firtool --emit-cpp --cpp-storage-layout %t/layout/grouped.fir -o %t/layout.hpp
 // RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%t %t/check.cpp -o %t/check
 // RUN: %t/check
 

@@ -1,4 +1,6 @@
-; RUN: firtool --emit-cpp --cpp-storage-layout %s | FileCheck %s
+; RUN: split-file %s %t
+; RUN: firtool --emit-cpp --cpp-storage-layout %t/grouped.fir | FileCheck %s
+; RUN: firtool --emit-cpp --cpp-storage-layout %t/dynamic.fir | FileCheck %s --check-prefix=DYNAMIC
 ; CHECK: struct layout_Storage_0 {
 ; CHECK: field_count = 6
 ; CHECK: widths[field_count]{128, 7, 7, 4, 3, 1}
@@ -9,6 +11,8 @@
 ; CHECK: // group 3: .pair.b .pair.a;
 ; CHECK: // group 4: .valid;
 ; CHECK: groups[field_count]{0, 1, 2, 3, 3, 4}
+
+;--- grouped.fir
 FIRRTL version 3.3.0
 circuit Storage_0 :
   module Storage_0 :
@@ -35,3 +39,17 @@ circuit Storage_0 :
     output result : {valid : UInt<1>, pair : {a : UInt<3>, b : UInt<4>}, x : UInt<7>, y : UInt<7>, vmask : UInt<128>}
     connect result, argument_0
     connect result.y, value
+
+; DYNAMIC: struct layout_Storage_1 {
+; DYNAMIC: groups[field_count]{0, 1, 2, 3}
+
+;--- dynamic.fir
+FIRRTL version 3.3.0
+circuit Storage_1 :
+  module Storage_1 :
+    input argument_0 : UInt<3>[4]
+  module Dynamic :
+    input argument_0 : UInt<3>[4]
+    input index : UInt<2>
+    output result : UInt<3>
+    connect result, argument_0[index]
