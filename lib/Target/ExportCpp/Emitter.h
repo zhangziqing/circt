@@ -15,10 +15,10 @@ struct LayoutPlan;
 bool isCppIdentifier(llvm::StringRef name);
 void emitRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(hw::HWModuleOp module, llvm::raw_ostream &os,
-                                 llvm::ArrayRef<unsigned> fields = {});
+                                 const EntrySchema *entry = nullptr);
 mlir::LogicalResult emitNativeFunction(hw::HWModuleOp module,
                                        llvm::raw_ostream &os,
-                                       llvm::ArrayRef<unsigned> fields);
+                                       const EntrySchema *entry);
 
 mlir::LogicalResult emitStorage(const EntrySchema &entry, llvm::StringRef name,
                                 const LayoutPlan &layout,

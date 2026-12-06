@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Emitter.h"
+#include "Entry.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/DenseMap.h"
@@ -50,8 +51,8 @@ std::string signBitForWidth(unsigned width) {
 class NativeFunctionEmitter {
 public:
   NativeFunctionEmitter(hw::HWModuleOp module, raw_ostream &os,
-                  ArrayRef<unsigned> fieldWidths = {})
-      : module(module), os(os), fieldWidths(fieldWidths) {}
+                  const ExportCpp::EntrySchema *entry = nullptr)
+      : module(module), os(os), entry(entry) {}
 
   LogicalResult run() {
     Block &body = module.getBody().front();
@@ -89,7 +90,7 @@ public:
     inputIndex = 0;
     for (BlockArgument arg : body.getArguments())
       valueNames[arg] = "arg" + std::to_string(inputIndex++);
-    if (!fieldWidths.empty())
+    if (entry)
       valueNames[body.getArgument(0)] = "columns.read(index)";
 
     std::string functionBody;
@@ -112,10 +113,10 @@ public:
     auto outputWidth =
         static_cast<unsigned>(getSupportedWidth(result.getType()));
     os << "#pragma once\n#include <cstdint>\n";
-    if (!fieldWidths.empty())
+    if (entry)
       os << "#include <cstddef>\n";
     os << "\n";
-    if (fieldWidths.empty())
+    if (!entry)
       os << "static inline std::uint64_t " << module.getName() << "(";
     else
       os << "struct columns_" << module.getName()
@@ -123,7 +124,7 @@ public:
             "[[maybe_unused]] const Columns &columns, "
             "[[maybe_unused]] std::size_t index";
     for (unsigned i = 0; i < inputIndex; ++i) {
-      if (!fieldWidths.empty() && i == 0)
+      if (entry && i == 0)
         continue;
       if (i)
         os << ", ";
@@ -131,10 +132,10 @@ public:
       if (!body.getArgument(i).use_empty())
         os << " input" << i;
     }
-    os << (fieldWidths.empty() ? ") {\n" : ") const {\n");
+    os << (!entry ? ") {\n" : ") const {\n");
     inputIndex = 0;
     for (BlockArgument arg : body.getArguments()) {
-      if (!fieldWidths.empty() && inputIndex == 0) {
+      if (entry && inputIndex == 0) {
         ++inputIndex;
         continue;
       }
@@ -151,7 +152,7 @@ public:
     os << bodyOS.str();
     os << "  return " << resultName->second << " & "
        << maskForWidth(outputWidth) << ";\n}\n";
-    if (!fieldWidths.empty())
+    if (entry)
       os << "};\n";
     return success();
   }
@@ -369,23 +370,15 @@ private:
       op->emitOpError("unsupported extract range for --emit-cpp");
       return failure();
     }
-    if (!fieldWidths.empty() &&
+    if (entry &&
         op->getOperand(0) == module.getBody().front().getArgument(0)) {
-      unsigned begin = 0;
       bool comma = false;
-      for (auto field : llvm::enumerate(fieldWidths)) {
-        unsigned end = begin + field.value();
-        unsigned low = std::max<unsigned>(lowBit, begin);
-        unsigned high = std::min<unsigned>(lowBit + resultWidth, end);
-        if (low < high) {
-          if (comma)
-            expr << " | ";
-          comma = true;
-          expr << "(((columns.template field<" << field.index()
-               << ">(index) >> " << low - begin << ") & "
-               << maskForWidth(high - low) << ") << " << low - lowBit << ")";
-        }
-        begin = end;
+      for (auto slice : entry->slices(lowBit, resultWidth)) {
+        if (comma) expr << " | ";
+        comma = true;
+        expr << "(((columns.template field<" << slice.field
+             << ">(index) >> " << slice.offset << ") & "
+             << maskForWidth(slice.width) << ") << " << slice.resultOffset << ")";
       }
       return success();
     }
@@ -451,7 +444,7 @@ private:
 
   hw::HWModuleOp module;
   raw_ostream &os;
-  ArrayRef<unsigned> fieldWidths;
+  const ExportCpp::EntrySchema *entry;
   llvm::DenseMap<Value, std::string> valueNames;
   unsigned nextValue = 0;
 };
@@ -460,6 +453,6 @@ private:
 
 LogicalResult ExportCpp::emitNativeFunction(hw::HWModuleOp module,
                                              raw_ostream &os,
-                                             ArrayRef<unsigned> fieldWidths) {
-  return NativeFunctionEmitter(module, os, fieldWidths).run();
+                                             const EntrySchema *entry) {
+  return NativeFunctionEmitter(module, os, entry).run();
 }

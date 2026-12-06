@@ -96,7 +96,11 @@ LogicalResult ExportCpp::exportCppColumns(ModuleOp module, raw_ostream &os,
   if (fieldWidths.empty() || !body.getNumArguments() ||
       total != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
     return module.emitError("column emission requires a complete Entry layout");
-  return emitFunction(hwModule, os, fieldWidths);
+  auto entry = getCppEntry(module);
+  if (failed(entry)) return failure();
+  if (entry->width != total)
+    return module.emitError("column emission requires a complete Entry layout");
+  return emitFunction(hwModule, os, &*entry);
 }
 
 LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os) {

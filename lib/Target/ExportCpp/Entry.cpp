@@ -56,25 +56,26 @@ LogicalResult collectFields(firrtl::FIRRTLBaseType type, std::string path,
 
 namespace {
 Value unpackEntry(OpBuilder &builder, Location loc, Type type, Value packed,
-                  unsigned &offset) {
+                  const EntrySchema &schema, unsigned &nextField) {
   if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
     SmallVector<Value> fields(bundle.getNumElements());
     for (unsigned i = bundle.getNumElements(); i-- > 0;)
       fields[i] =
-          unpackEntry(builder, loc, bundle.getElement(i).type, packed, offset);
+          unpackEntry(builder, loc, bundle.getElement(i).type, packed, schema,
+                      nextField);
     return builder.create<firrtl::BundleCreateOp>(loc, bundle, fields);
   }
   if (auto vector = dyn_cast<firrtl::FVectorType>(type)) {
     SmallVector<Value> elements;
     for (unsigned i = 0; i < vector.getNumElements(); ++i)
       elements.push_back(
-          unpackEntry(builder, loc, vector.getElementType(), packed, offset));
+          unpackEntry(builder, loc, vector.getElementType(), packed, schema,
+                      nextField));
     return builder.create<firrtl::VectorCreateOp>(loc, vector, elements);
   }
-  auto width = cast<firrtl::FIRRTLBaseType>(type).getBitWidthOrSentinel();
+  const auto &field = schema.fields[nextField++];
   Value bits = builder.create<firrtl::BitsPrimOp>(loc, packed,
-                                                  offset + width - 1, offset);
-  offset += width;
+                         field.offset + field.width - 1, field.offset);
   if (isa<firrtl::SIntType>(type))
     bits = builder.create<firrtl::AsSIntPrimOp>(loc, bits);
   return bits;
@@ -150,9 +151,9 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
   SmallVector<OpOperand *> uses;
   for (auto &use : entry.getUses())
     uses.push_back(&use);
-  unsigned offset = 0;
+  unsigned nextField = 0;
   auto unpack =
-      unpackEntry(builder, function.getLoc(), original, entry, offset);
+      unpackEntry(builder, function.getLoc(), original, entry, *schema, nextField);
   for (auto *use : uses)
     use->set(unpack);
   return success();

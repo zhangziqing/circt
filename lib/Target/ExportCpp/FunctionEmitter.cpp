@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "Emitter.h"
+#include "Entry.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/DenseMap.h"
@@ -14,7 +15,7 @@ using namespace mlir;
 
 static LogicalResult emitBitsFunction(hw::HWModuleOp module,
                                       llvm::raw_ostream &os,
-                                      llvm::ArrayRef<unsigned> fields) {
+                                      const ExportCpp::EntrySchema *entry) {
   auto width = [](Value value) -> unsigned {
     auto type = dyn_cast<IntegerType>(value.getType());
     return type && hw::isHWIntegerType(type) ? type.getWidth() : 0;
@@ -34,7 +35,7 @@ static LogicalResult emitBitsFunction(hw::HWModuleOp module,
 
   llvm::DenseMap<Value, std::string> names;
   for (auto arg : llvm::enumerate(body.getArguments()))
-    names[arg.value()] = !fields.empty() && arg.index() == 0
+    names[arg.value()] = entry && arg.index() == 0
         ? type(width(arg.value())) + "{columns.read(index)}"
         : "arg" + std::to_string(arg.index());
   std::string text;
@@ -101,19 +102,16 @@ static LogicalResult emitBitsFunction(hw::HWModuleOp module,
            << " (" << ref(1) << ")" << (sign ? ".as_sint()" : "");
     } else if (auto extract = dyn_cast<comb::ExtractOp>(op)) {
       unsigned low = extract.getLowBit();
-      if (!fields.empty() && op.getOperand(0) == body.getArgument(0)) {
-        unsigned begin = 0;
+      if (entry && op.getOperand(0) == body.getArgument(0)) {
         bool first = true;
-        for (auto field : llvm::enumerate(fields)) {
-          unsigned lo = std::max(begin, low), hi = std::min(begin + field.value(), low + w);
-          if (lo < hi) {
-            if (!first) expr << " | ";
-            first = false;
-            expr << type(w) << "{" << type(field.value()) << "{columns.template field<"
-                 << field.index() << ">(index)}.template slice<" << hi - begin - 1
-                 << ", " << lo - begin << ">()}.shift_left(intention::Bits<64>{" << lo - low << "})";
-          }
-          begin += field.value();
+        for (auto slice : entry->slices(low, w)) {
+          if (!first) expr << " | ";
+          first = false;
+          expr << type(w) << "{" << type(entry->fields[slice.field].width)
+               << "{columns.template field<" << slice.field
+               << ">(index)}.template slice<" << slice.offset + slice.width - 1
+               << ", " << slice.offset
+               << ">()}.shift_left(intention::Bits<64>{" << slice.resultOffset << "})";
         }
       } else {
         expr << "(" << ref(0) << ").template slice<" << low + w - 1 << ", " << low << ">()";
@@ -134,21 +132,21 @@ static LogicalResult emitBitsFunction(hw::HWModuleOp module,
   if (!names.count(result)) return output->emitError("output value was not emitted");
   ExportCpp::emitRuntime(os);
   os << "\n#pragma once\n";
-  if (fields.empty()) os << "static inline " << abi(width(result)) << " " << module.getName() << "(";
+  if (!entry) os << "static inline " << abi(width(result)) << " " << module.getName() << "(";
   else os << "struct columns_" << module.getName() << " {\n  template<class Columns>\n  "
           << abi(width(result)) << " operator()([[maybe_unused]] const Columns &columns, [[maybe_unused]] std::size_t index";
   for (auto arg : llvm::enumerate(body.getArguments())) {
-    if (!fields.empty() && arg.index() == 0) continue;
+    if (entry && arg.index() == 0) continue;
     if (arg.index()) os << ", ";
     os << "[[maybe_unused]] " << abi(width(arg.value())) << " input" << arg.index();
   }
-  os << (fields.empty() ? ") {\n" : ") const {\n");
+  os << (!entry ? ") {\n" : ") const {\n");
   for (auto arg : llvm::enumerate(body.getArguments())) {
-    if ((!fields.empty() && arg.index() == 0) || arg.value().use_empty()) continue;
+    if ((entry && arg.index() == 0) || arg.value().use_empty()) continue;
     os << "  const " << type(width(arg.value())) << " arg" << arg.index() << "{input" << arg.index() << "};\n";
   }
   os << code.str() << "  return " << names[result] << (width(result) <= 64 ? ".to_uint64()" : "") << ";\n}\n";
-  if (!fields.empty()) os << "};\n";
+  if (entry) os << "};\n";
   return success();
 }
 
@@ -170,7 +168,7 @@ bool requiresBits(hw::HWModuleOp module) {
 
 LogicalResult ExportCpp::emitFunction(hw::HWModuleOp module,
                                       llvm::raw_ostream &os,
-                                      llvm::ArrayRef<unsigned> fields) {
-  if (requiresBits(module)) return emitBitsFunction(module, os, fields);
-  return emitNativeFunction(module, os, fields);
+                                      const ExportCpp::EntrySchema *entry) {
+  if (requiresBits(module)) return emitBitsFunction(module, os, entry);
+  return emitNativeFunction(module, os, entry);
 }
