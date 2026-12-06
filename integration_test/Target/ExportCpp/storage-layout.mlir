@@ -2,6 +2,8 @@
 // RUN: split-file %CIRCT_SOURCE%/test/Dialect/FIRRTL/cpp-storage-layout.fir %t/layout
 // RUN: firtool --emit-cpp --cpp-storage-layout %t/layout/grouped.fir -o %t/layout.hpp
 // RUN: firtool --emit-cpp --cpp-storage-layout %t/signed.fir -o %t/signed.hpp
+// RUN: firtool --emit-cpp %t/operations8.fir -o %t/operations8.hpp
+// RUN: firtool --emit-cpp %t/operations65.fir -o %t/operations65.hpp
 // RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%t %t/check.cpp -o %t/check
 // RUN: %t/check
 // RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%INC% %t/bits.cpp -o %t/bits-check
@@ -13,6 +15,8 @@
 //--- check.cpp
 #include "layout.hpp"
 #include "signed.hpp"
+#include "operations8.hpp"
+#include "operations65.hpp"
 #include <cassert>
 using Layout = layout_Storage_0;
 static_assert(Layout::groups[3] == Layout::groups[4]);
@@ -49,7 +53,47 @@ int main() {
          packed.word(2) == 1);
   assert(static_cast<bool>(layout_StorageSigned::unpack(packed).f_value ==
                           intention::Bits<129, true>{-1}));
+  for (std::uint64_t value = 0; value != 256; ++value) {
+    std::uint64_t parity = 0;
+    for (unsigned bit = 0; bit != 8; ++bit)
+      parity ^= (value >> bit) & 1;
+    assert(Operations8(value, 0) == parity);
+    assert(Operations8(value, 1) == ((value << 8) | value));
+    assert(Operations8(value, 2) == (value | (value & 128 ? 0xff00 : 0)));
+    const auto high = value & 1;
+    const auto wide = intention::Bits<65>::from_words(
+        std::array<std::uint64_t, 2>{{value, high}});
+    const auto reduced = Operations65(wide, 0);
+    assert(reduced.word(0) == (parity ^ high) && reduced.word(1) == 0 &&
+           reduced.word(2) == 0);
+    const auto repeated = Operations65(wide, 1);
+    assert(repeated.word(0) == value &&
+           repeated.word(1) == ((value << 1) | high) &&
+           repeated.word(2) == (high << 1));
+    const auto extended = Operations65(wide, 2);
+    assert(extended.word(0) == value &&
+           extended.word(1) == (high ? UINT64_MAX : 0) &&
+           extended.word(2) == (high ? 3 : 0));
+  }
 }
+
+//--- operations8.fir
+FIRRTL version 3.3.0
+circuit Operations8 :
+  module Operations8 :
+    input value : UInt<8>
+    input mode : UInt<2>
+    output result : UInt<16>
+    connect result, mux(eq(mode, UInt<2>(0)), xorr(value), mux(eq(mode, UInt<2>(1)), cat(value, value), asUInt(pad(asSInt(value), 16))))
+
+//--- operations65.fir
+FIRRTL version 3.3.0
+circuit Operations65 :
+  module Operations65 :
+    input value : UInt<65>
+    input mode : UInt<2>
+    output result : UInt<130>
+    connect result, mux(eq(mode, UInt<2>(0)), xorr(value), mux(eq(mode, UInt<2>(1)), cat(value, value), asUInt(pad(asSInt(value), 130))))
 
 //--- signed.fir
 FIRRTL version 3.3.0
