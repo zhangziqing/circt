@@ -1,7 +1,7 @@
 add_circt_translation_library(CIRCTExportCpp
-  ExportCpp.cpp
-  CppPredicate.cpp
-  CppColumns.cpp
+  FunctionEmitter.cpp
+  Predicate.cpp
+  Entry.cpp
 
   LINK_COMPONENTS
   Core
