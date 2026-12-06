@@ -50,11 +50,16 @@ std::string signBitForWidth(unsigned width) {
   return "(std::uint64_t{1} << " + std::to_string(width - 1) + ")";
 }
 
+std::string bitsType(unsigned width) {
+  return "intention::Bits<" + std::to_string(width) + ">";
+}
+
 class NativeFunctionEmitter {
 public:
   NativeFunctionEmitter(hw::HWModuleOp module, raw_ostream &os,
-                        const ExportCpp::EntrySchema *entry = nullptr)
-      : module(module), os(os), entry(entry) {}
+                        const ExportCpp::EntrySchema *entry = nullptr,
+                        bool useBits = false)
+      : module(module), os(os), entry(entry), useBits(useBits) {}
 
   LogicalResult run() {
     Block &body = module.getBody().front();
@@ -175,9 +180,7 @@ private:
     auto emitted =
         llvm::TypeSwitch<Operation *, LogicalResult>(op)
             .Case<hw::ConstantOp>([&](auto constant) {
-              expression << "std::uint64_t{0x"
-                         << llvm::utohexstr(constant.getValue().getZExtValue())
-                         << "ULL}";
+              emitConstantExpression(constant, expression);
               return success();
             })
             .Case<comb::AddOp>([&](auto op) {
@@ -221,9 +224,12 @@ private:
 
     expression.flush();
     std::string valueName = "v" + std::to_string(nextValue++);
-    bodyOS << "  const std::uint64_t " << valueName << " = (" << expressionText
-           << ") & " << maskForWidth(static_cast<unsigned>(resultWidth))
-           << ";\n";
+    bodyOS << "  const " << valueType(resultWidth) << " " << valueName;
+    if (useBits)
+      bodyOS << "{" << expressionText << "};\n";
+    else
+      bodyOS << " = (" << expressionText << ") & " << maskForWidth(resultWidth)
+             << ";\n";
     valueNames[op->getResult(0)] = std::move(valueName);
     return success();
   }
@@ -236,6 +242,28 @@ private:
     }
     expr << it->second;
     return success();
+  }
+
+  std::string valueType(unsigned width) const {
+    return useBits ? bitsType(width) : "std::uint64_t";
+  }
+
+  void emitConstantExpression(hw::ConstantOp op, raw_ostream &expr) {
+    auto value = op.getValue();
+    if (!useBits) {
+      expr << "std::uint64_t{0x" << llvm::utohexstr(value.getZExtValue())
+           << "ULL}";
+      return;
+    }
+    expr << bitsType(value.getBitWidth())
+         << "::from_words(std::array<std::uint64_t, " << value.getNumWords()
+         << ">{{";
+    for (unsigned i = 0; i < value.getNumWords(); ++i) {
+      if (i)
+        expr << ", ";
+      expr << "UINT64_C(0x" << llvm::utohexstr(value.getRawData()[i]) << ")";
+    }
+    expr << "}})";
   }
 
   LogicalResult emitFoldExpression(Operation *op, raw_ostream &expr,
@@ -280,6 +308,14 @@ private:
     amountOS.flush();
     bool isLeft = isa<comb::ShlOp>(op);
     bool isArithmetic = isa<comb::ShrSOp>(op);
+    if (useBits) {
+      if (isLeft)
+        expr << "(" << lhs << ").shift_left(" << amount << ")";
+      else
+        expr << "((" << lhs << ")" << (isArithmetic ? ".as_sint()" : "")
+             << " >> " << amount << ").as_uint()";
+      return success();
+    }
     expr << "(" << amount << " >= " << width << " ? ";
     if (isArithmetic)
       expr << "((" << lhs << " & " << signBitForWidth(width) << ") != 0 ? "
@@ -314,48 +350,48 @@ private:
           << op->getOperand(0).getType();
       return failure();
     }
-    auto signedLess = [&](StringRef left, StringRef right) {
-      expr << "((" << left << " ^ " << signBitForWidth(width) << ") < ("
-           << right << " ^ " << signBitForWidth(width) << "))";
-    };
+    StringRef token;
     switch (op.getPredicate()) {
     case comb::ICmpPredicate::eq:
-      expr << "(" << lhs << " == " << rhs << ")";
-      return success();
+      token = "==";
+      break;
     case comb::ICmpPredicate::ne:
-      expr << "(" << lhs << " != " << rhs << ")";
-      return success();
+      token = "!=";
+      break;
     case comb::ICmpPredicate::ult:
-      expr << "(" << lhs << " < " << rhs << ")";
-      return success();
-    case comb::ICmpPredicate::ule:
-      expr << "(" << lhs << " <= " << rhs << ")";
-      return success();
-    case comb::ICmpPredicate::ugt:
-      expr << "(" << lhs << " > " << rhs << ")";
-      return success();
-    case comb::ICmpPredicate::uge:
-      expr << "(" << lhs << " >= " << rhs << ")";
-      return success();
     case comb::ICmpPredicate::slt:
-      signedLess(lhs, rhs);
-      return success();
+      token = "<";
+      break;
+    case comb::ICmpPredicate::ule:
     case comb::ICmpPredicate::sle:
-      expr << "(";
-      signedLess(lhs, rhs);
-      expr << " || " << lhs << " == " << rhs << ")";
-      return success();
+      token = "<=";
+      break;
+    case comb::ICmpPredicate::ugt:
     case comb::ICmpPredicate::sgt:
-      signedLess(rhs, lhs);
-      return success();
+      token = ">";
+      break;
+    case comb::ICmpPredicate::uge:
     case comb::ICmpPredicate::sge:
-      expr << "!(";
-      signedLess(lhs, rhs);
-      expr << ")";
-      return success();
+      token = ">=";
+      break;
     default:
       return emitUnsupported(op);
     }
+    bool isSigned = comb::ICmpOp::isPredicateSigned(op.getPredicate());
+    auto operand = [&](StringRef value) {
+      expr << "(" << value;
+      if (isSigned && !useBits)
+        expr << " ^ " << signBitForWidth(width);
+      expr << ")";
+      if (isSigned && useBits)
+        expr << ".as_sint()";
+    };
+    expr << "(";
+    operand(lhs);
+    expr << " " << token << " ";
+    operand(rhs);
+    expr << ")";
+    return success();
   }
 
   LogicalResult emitExtractExpression(comb::ExtractOp op, raw_ostream &expr,
@@ -372,29 +408,65 @@ private:
         if (comma)
           expr << " | ";
         comma = true;
-        expr << "(((columns.template field<" << slice.field << ">(index) >> "
-             << slice.offset << ") & " << maskForWidth(slice.width) << ") << "
-             << slice.resultOffset << ")";
+        if (useBits)
+          expr << bitsType(resultWidth) << "{"
+               << bitsType(entry->fields[slice.field].width)
+               << "{columns.template field<" << slice.field
+               << ">(index)}.template slice<" << slice.offset + slice.width - 1
+               << ", " << slice.offset << ">()}.shift_left(intention::Bits<64>{"
+               << slice.resultOffset << "})";
+        else
+          expr << "(((columns.template field<" << slice.field << ">(index) >> "
+               << slice.offset << ") & " << maskForWidth(slice.width) << ") << "
+               << slice.resultOffset << ")";
       }
       return success();
     }
-    if (failed(emitReference(op, op->getOperand(0), expr)))
+    if (useBits)
+      expr << "(";
+    if (failed(emitReference(op, op.getInput(), expr)))
       return failure();
-    expr << " >> " << lowBit;
+    if (useBits)
+      expr << ").template slice<" << lowBit + resultWidth - 1 << ", " << lowBit
+           << ">()";
+    else
+      expr << " >> " << lowBit;
     return success();
   }
 
   LogicalResult emitConcatExpression(Operation *op, raw_ostream &expr) {
     if (op->getNumOperands() < 2)
       return emitUnsupported(op);
-    unsigned offset = 0;
-    for (Value operand : llvm::reverse(op->getOperands())) {
+    unsigned totalWidth = 0;
+    for (Value operand : op->getOperands()) {
       auto width = getSupportedWidth(operand.getType());
       if (width < 0) {
         op->emitOpError("unsupported concat operand type for --emit-cpp: ")
             << operand.getType();
         return failure();
       }
+      totalWidth += width;
+    }
+    if (totalWidth != getSupportedWidth(op->getResult(0).getType())) {
+      op->emitOpError("concat width does not match operand widths");
+      return failure();
+    }
+    if (useBits) {
+      expr << "(";
+      if (failed(emitReference(op, op->getOperand(0), expr)))
+        return failure();
+      expr << ")";
+      for (Value operand : op->getOperands().drop_front()) {
+        expr << ".concat(";
+        if (failed(emitReference(op, operand, expr)))
+          return failure();
+        expr << ")";
+      }
+      return success();
+    }
+    unsigned offset = 0;
+    for (Value operand : llvm::reverse(op->getOperands())) {
+      auto width = getSupportedWidth(operand.getType());
       if (offset)
         expr << " | ";
       expr << "(";
@@ -405,10 +477,6 @@ private:
         expr << " << " << offset;
       offset += width;
     }
-    if (offset != getSupportedWidth(op->getResult(0).getType())) {
-      op->emitOpError("concat width does not match operand widths");
-      return failure();
-    }
     return success();
   }
 
@@ -418,7 +486,7 @@ private:
     expr << "(";
     if (failed(emitReference(op, op->getOperand(0), expr)))
       return failure();
-    expr << " != 0 ? ";
+    expr << " ? ";
     if (failed(emitReference(op, op->getOperand(1), expr)))
       return failure();
     expr << " : ";
@@ -433,6 +501,25 @@ private:
     auto inputWidth = getSupportedWidth(op.getInput().getType());
     if (inputWidth < 0 || resultWidth % inputWidth != 0)
       return emitUnsupported(op);
+    if (useBits) {
+      if (inputWidth == 1)
+        expr << bitsType(resultWidth) << "{0} - " << bitsType(resultWidth)
+             << "{";
+      else
+        expr << "(";
+      if (failed(emitReference(op, op.getInput(), expr)))
+        return failure();
+      expr << (inputWidth == 1 ? "}" : ")");
+      if (inputWidth != 1)
+        for (unsigned offset = inputWidth; offset < resultWidth;
+             offset += inputWidth) {
+          expr << ".concat(";
+          if (failed(emitReference(op, op.getInput(), expr)))
+            return failure();
+          expr << ")";
+        }
+      return success();
+    }
     expr << "(" << maskForWidth(resultWidth) << " / "
          << maskForWidth(inputWidth) << " * ";
     if (failed(emitReference(op, op.getInput(), expr)))
@@ -442,6 +529,13 @@ private:
   }
 
   LogicalResult emitParityExpression(comb::ParityOp op, raw_ostream &expr) {
+    if (useBits) {
+      expr << "(";
+      if (failed(emitReference(op, op.getInput(), expr)))
+        return failure();
+      expr << ").parity()";
+      return success();
+    }
     expr << "[](std::uint64_t bits) {\n";
     for (unsigned shift : {32, 16, 8, 4, 2, 1})
       expr << "    bits ^= bits >> " << shift << ";\n";
@@ -466,6 +560,7 @@ private:
   hw::HWModuleOp module;
   raw_ostream &os;
   const ExportCpp::EntrySchema *entry;
+  bool useBits;
   llvm::DenseMap<Value, std::string> valueNames;
   unsigned nextValue = 0;
 };
