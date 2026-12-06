@@ -21,10 +21,6 @@ mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
                                 const EntrySchema *entry = nullptr);
 mlir::LogicalResult emitFunction(hw::HWModuleOp module, llvm::raw_ostream &os,
                                 const EntrySchema *entry = nullptr);
-mlir::LogicalResult emitNativeFunction(hw::HWModuleOp module,
-                                      llvm::raw_ostream &os,
-                                      const EntrySchema *entry);
-
 mlir::LogicalResult emitStorage(const EntrySchema &entry, llvm::StringRef name,
                                const LayoutPlan &layout,
                                llvm::raw_ostream &os);

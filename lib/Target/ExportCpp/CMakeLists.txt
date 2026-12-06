@@ -5,8 +5,7 @@ configure_file(Runtime.inc.in Runtime.inc @ONLY)
 
 add_circt_translation_library(CIRCTExportCpp
   Export.cpp
-  NativeEmitter.cpp
-  BitsEmitter.cpp
+  FunctionEmitter.cpp
   StorageAnalysis.cpp
   StorageLayout.cpp
   StorageEmitter.cpp
