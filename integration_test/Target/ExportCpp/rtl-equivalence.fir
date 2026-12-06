@@ -23,7 +23,6 @@
 ; PREDICATE: };
 ; PREDICATE-LABEL: struct candidates_NestedEntry
 ; PREDICATE: current.template column<3>()
-; PREDICATE: current.template equal<
 ; SCAN: using predicate_NestedEntry = columns_NestedEntry;
 
 ;--- scalar.fir
@@ -158,47 +157,23 @@ circuit NestedEntry :
     output result : UInt<1>
     node signedTest = lt(entry.group.s, asSInt(bits(query, 2, 0)))
     node vectorTest = eq(xor(entry.group.values[0], entry.group.values[1]), bits(query, 4, 3))
-    node equal = eq(entry.group.values[0], bits(query, 4, 3))
-    node signedEqual = eq(asSInt(bits(query, 2, 0)), entry.group.s)
-    node first = or(equal, entry.x)
-    node second = or(equal, signedEqual)
-    node gate = lt(query, UInt<6>(48))
-    connect result, and(gate, and(or(entry.x, bits(query, 5, 5)), and(and(first, second), or(signedTest, vectorTest))))
+    connect result, and(or(entry.x, bits(query, 5, 5)), or(signedTest, vectorTest))
 
 ;--- predicate.cpp
 #include "VNestedEntry.h"
 #include "predicate.hpp"
 #include <array>
 #include <bitset>
-#include <unordered_map>
 
 struct State {
   using Mask = std::bitset<65>;
   std::array<std::array<std::uint8_t, 65>, 3> fields{};
-  std::array<std::unordered_map<std::uint64_t, Mask>, 3> indices;
-  mutable std::array<unsigned, 3> lookups{};
-  mutable unsigned fieldReads = 0;
   Mask x;
-  State() {
-    for (auto &index : indices) index[0] = ~Mask{};
-  }
-  template<std::size_t F> std::uint64_t set(std::size_t i, unsigned value) {
-    indices[F][fields[F][i]][i] = false;
-    fields[F][i] = value;
-    indices[F][value][i] = true;
-    return value;
-  }
-  template<std::size_t F> Mask equal(std::uint64_t key) const {
-    ++lookups[F];
-    auto found = indices[F].find(key);
-    return found == indices[F].end() ? Mask{} : found->second;
-  }
   template<std::size_t F> const auto &column() const {
     if constexpr (F < 3) return fields[F];
     else return x;
   }
   template<std::size_t F> std::uint64_t field(std::size_t i) const {
-    ++fieldReads;
     return column<F>()[i];
   }
 };
@@ -207,22 +182,15 @@ int main() {
   State state;
   for (unsigned entry = 0; entry < 256; ++entry) {
     auto i = entry % 65;
-    rtl.entry_group_values_0 = state.set<0>(i, entry & 3);
-    rtl.entry_group_values_1 = state.set<1>(i, (entry >> 2) & 3);
-    rtl.entry_group_s = state.set<2>(i, (entry >> 4) & 7);
+    rtl.entry_group_values_0 = state.fields[0][i] = entry & 3;
+    rtl.entry_group_values_1 = state.fields[1][i] = (entry >> 2) & 3;
+    rtl.entry_group_s = state.fields[2][i] = (entry >> 4) & 7;
     state.x[i] = entry >> 7;
     rtl.entry_x = state.x[i];
     for (unsigned query = 0; query < 64; ++query) {
       rtl.query = query;
       rtl.eval();
-      state.lookups = {};
-      state.fieldReads = 0;
       auto candidates = predicate_NestedEntry{}.candidates(state, query);
-      // Candidate nodes use indices, share repeated equalities and stop after
-      // a failed external gate. Entry comparisons remain in the residual.
-      if (state.fieldReads || state.lookups[0] > 1 || state.lookups[2] > 1)
-        return 2;
-      if (query >= 48 && (state.lookups[0] || state.lookups[2])) return 3;
       auto actual = candidates[i] && predicate_NestedEntry{}(state, i, query);
       if (actual != rtl.result) return 1;
     }

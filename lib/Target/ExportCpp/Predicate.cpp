@@ -1,4 +1,4 @@
-//===- Predicate.cpp - Predicate graph scheduling ----------------------===//
+//===- Predicate.cpp - Bitmap predicate decomposition ------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,18 +6,15 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "circt/Dialect/Comb/CombOps.h"
-#include "circt/Dialect/HW/HWOps.h"
-#include "circt/Target/ExportCpp.h"
 #include "Emitter.h"
 #include "Entry.h"
+#include "circt/Dialect/HW/HWOps.h"
+#include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
-#include <algorithm>
-#include <cstdint>
 #include <optional>
 #include <set>
 
@@ -28,26 +25,13 @@ using namespace circt::ExportCpp;
 namespace {
 // Only complete, representable conjunctive factors may be discharged. In
 // particular, an Entry bit inside a mixed OR is not a necessary condition.
-struct PredicatePlan {
-  struct Node {
-    StringRef operation;
-    std::optional<unsigned> column, query;
-    llvm::SmallVector<unsigned> inputs;
-    unsigned cost = 0;
-  };
-  unsigned entryWidth;
-  llvm::SmallVector<Value> factors, queries;
-  llvm::SmallVector<Node> nodes;
-  llvm::SmallVector<unsigned> roots;
-};
-
 class PredicateAnalysis {
 public:
   PredicateAnalysis(Value entry, const EntrySchema &schema)
       : entry(entry), schema(schema) {
-    result.entryWidth = cast<IntegerType>(entry.getType()).getWidth();
     for (const auto &field : schema.fields)
-      if (field.width == 1) eligibleBits.insert(field.offset);
+      if (field.width == 1)
+        eligibleBits.insert(field.offset);
   }
   bool dependsOnEntry(Value value) {
     if (value == entry)
@@ -80,38 +64,6 @@ public:
     }
     return std::nullopt;
   }
-  // Only complete layout leaves have an index. Slices, derived values and
-  // comparisons between two Entry-dependent expressions retain scalar logic.
-  std::optional<unsigned> entryColumn(Value value) {
-    unsigned width = cast<IntegerType>(value.getType()).getWidth();
-    if (width > 64) return std::nullopt; // Wide equality retains the Bits residual.
-    for (auto column : llvm::enumerate(schema.fields)) {
-      if (width == column.value().width) {
-        bool matches = true;
-        for (unsigned bit = 0; bit < width; ++bit)
-          matches &= entryBit(value, bit) == column.value().offset + bit;
-        if (matches)
-          return column.index();
-      }
-    }
-    return std::nullopt;
-  }
-  struct Equality {
-    unsigned column;
-    Value key;
-  };
-  std::optional<Equality> equality(Value value) {
-    auto compare = value.getDefiningOp<comb::ICmpOp>();
-    if (!compare || compare.getPredicate() != comb::ICmpPredicate::eq)
-      return std::nullopt;
-    for (unsigned i = 0; i < 2; ++i) {
-      auto key = compare->getOperand(1 - i);
-      if (!dependsOnEntry(key))
-        if (auto column = entryColumn(compare->getOperand(i)))
-          return Equality{*column, key};
-    }
-    return std::nullopt;
-  }
   bool representable(Value value) {
     if (!value.getType().isInteger(1))
       return false;
@@ -119,8 +71,6 @@ public:
       return true;
     if (auto bit = entryBit(value))
       return eligibleBits.count(*bit);
-    if (equality(value))
-      return true;
     auto *op = value.getDefiningOp();
     if (!op)
       return false;
@@ -132,139 +82,59 @@ public:
                         [&](Value v) { return representable(v); });
   }
   void collect(Value value) {
-    auto *op = value.getDefiningOp();
-    if (op && op->getName().getStringRef() == "comb.and") {
-      for (Value operand : op->getOperands())
-        collect(operand);
+    if (representable(value)) {
+      factors.push_back(value);
       return;
     }
-    if (representable(value))
-      result.factors.push_back(value);
+    auto *op = value.getDefiningOp();
+    if (op && op->getName().getStringRef() == "comb.and")
+      for (Value operand : op->getOperands())
+        collect(operand);
   }
-  // Intern SSA values into a DAG. Query-only values are scalar nodes; Entry
-  // bits, indexed equalities and Boolean operators produce masks. Shared nodes
-  // execute only once; other Entry-dependent comparisons stay in residual IR.
-  unsigned schedule(Value value) {
-    if (auto found = scheduled.find(value); found != scheduled.end())
-      return found->second;
-    PredicatePlan::Node node;
+  std::string expression(Value value) {
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
-      for (auto column : llvm::enumerate(schema.fields)) {
-        if (column.value().offset == *bit) {
-          node.column = column.index();
-          node.cost = 1;
-          break;
-        }
-      }
-    } else if (!dependsOnEntry(value)) {
-      node.query = result.queries.size();
-      result.queries.push_back(value);
-    } else if (auto equal = equality(value)) {
-      node.column = equal->column;
-      node.inputs.push_back(schedule(equal->key));
-      node.cost = 2;
-    } else {
-      node.operation = value.getDefiningOp()->getName().getStringRef();
-      for (Value operand : value.getDefiningOp()->getOperands()) {
-        unsigned input = schedule(operand);
-        node.inputs.push_back(input);
-        node.cost = std::max(node.cost, result.nodes[input].cost);
-      }
+      for (auto field : llvm::enumerate(schema.fields))
+        if (field.value().offset == *bit)
+          return "current.template column<" + std::to_string(field.index()) +
+                 ">()";
+      llvm_unreachable("eligible bit must identify a one-bit column");
     }
-    unsigned index = result.nodes.size();
-    result.nodes.push_back(std::move(node));
-    scheduled[value] = index;
-    return index;
+    auto *op = value.getDefiningOp();
+    if (op && op->getName().getStringRef() == "hw.constant")
+      return op->getAttrOfType<IntegerAttr>("value").getValue().isZero()
+                 ? "Mask{}"
+                 : "all";
+    if (!dependsOnEntry(value)) {
+      auto it = llvm::find(queries, value);
+      unsigned index = std::distance(queries.begin(), it);
+      if (it == queries.end())
+        queries.push_back(value);
+      return "query" + std::to_string(index);
+    }
+    llvm::SmallVector<std::string> operands;
+    for (Value operand : op->getOperands())
+      operands.push_back(expression(operand));
+    auto name = op->getName().getStringRef();
+    if (name == "comb.mux")
+      return "((" + operands[0] + " & " + operands[1] + ") | (~" + operands[0] +
+             " & " + operands[2] + "))";
+    std::string result = "(";
+    for (unsigned i = 0; i < operands.size(); ++i) {
+      if (i)
+        result += name == "comb.and"  ? " & "
+                  : name == "comb.or" ? " | "
+                                      : " ^ ";
+      result += operands[i];
+    }
+    return result + ")";
   }
-  PredicatePlan plan() {
-    auto &roots = result.roots;
-    for (Value factor : result.factors)
-      roots.push_back(schedule(factor));
-    // Necessary conjuncts may commute: scalar gates, then bitmaps, then hash
-    // lookups. Residual comparisons execute only on surviving candidates.
-    std::stable_sort(roots.begin(), roots.end(), [&](unsigned a, unsigned b) {
-      return result.nodes[a].cost < result.nodes[b].cost;
-    });
-    return std::move(result);
-  }
+  llvm::SmallVector<Value> factors, queries;
 
 private:
   Value entry;
   const EntrySchema &schema;
   std::set<unsigned> eligibleBits;
   llvm::DenseMap<Value, bool> dependencies;
-  llvm::DenseMap<Value, unsigned> scheduled;
-  PredicatePlan result;
-};
-
-class PredicateEmitter {
-public:
-  explicit PredicateEmitter(const PredicatePlan &plan) : plan(plan) {}
-  uint64_t indexedFields() const {
-    uint64_t fields = 0;
-    for (const auto &node : plan.nodes)
-      if (node.column && *node.column < 64 && !node.inputs.empty())
-        fields |= uint64_t{1} << *node.column;
-    return fields;
-  }
-  void emitIndexedFields(llvm::raw_ostream &os) const {
-    std::set<unsigned> fields;
-    for (const auto &node : plan.nodes)
-      if (node.column && !node.inputs.empty()) fields.insert(*node.column);
-    os << "  static constexpr bool indexed([[maybe_unused]] std::size_t field) { return false";
-    for (unsigned field : fields) os << " || field == " << field;
-    os << "; }\n";
-  }
-  std::string reference(unsigned index) {
-    if (auto query = plan.nodes[index].query)
-      return "(query" + std::to_string(*query) + " != 0 ? all : Mask{})";
-    return "node" + std::to_string(index);
-  }
-  void emit(unsigned index, llvm::raw_ostream &os, StringRef symbol,
-            unsigned numInputs) {
-    if (!emitted.insert(index).second)
-      return;
-    const auto &node = plan.nodes[index];
-    for (unsigned input : node.inputs)
-      emit(input, os, symbol, numInputs);
-    if (node.query) {
-      os << "    const auto query" << *node.query << " = " << symbol << "_query"
-         << *node.query << "(";
-      auto width = plan.entryWidth;
-      if (width <= 64) os << "0";
-      else os << "intention::Bits<" << width << ">{0}";
-      for (unsigned i = 1; i < numInputs; ++i)
-        os << ", input" << i;
-      os << ");\n";
-      return;
-    }
-    os << "    const Mask node" << index << " = ";
-    if (node.column) {
-      if (node.inputs.empty())
-        os << "current.template column<" << *node.column << ">();\n";
-      else
-        os << "current.template equal<" << *node.column << ">(query"
-           << *plan.nodes[node.inputs.front()].query << ");\n";
-      return;
-    }
-    auto name = node.operation;
-    if (name == "comb.mux") {
-      auto condition = reference(node.inputs[0]);
-      os << "((" << condition << " & " << reference(node.inputs[1]) << ") | (~"
-         << condition << " & " << reference(node.inputs[2]) << "));\n";
-      return;
-    }
-    for (unsigned i = 0; i < node.inputs.size(); ++i) {
-      if (i)
-        os << (name == "comb.and" ? " & " : name == "comb.or" ? " | " : " ^ ");
-      os << reference(node.inputs[i]);
-    }
-    os << ";\n";
-  }
-
-private:
-  const PredicatePlan &plan;
-  std::set<unsigned> emitted;
 };
 
 LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
@@ -275,12 +145,6 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
   auto module = *copy->getOps<hw::HWModuleOp>().begin();
   auto &body = module.getBody().front();
   body.getTerminator()->setOperand(0, mapping.lookup(result));
-  // Query keys may be wider than the original one-bit predicate output.
-  SmallVector<hw::ModulePort> ports(module.getModuleType().getPorts());
-  for (auto &port : ports)
-    if (port.dir == hw::ModulePort::Output)
-      port.type = result.getType();
-  module.setModuleType(hw::ModuleType::get(module.getContext(), ports));
   auto name = (module.getName() + suffix).str();
   module->setAttr(SymbolTable::getSymbolAttrName(),
                   StringAttr::get(module.getContext(), name));
@@ -306,7 +170,8 @@ LogicalResult
 ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
                               bool disableFilter) {
   auto entry = getCppEntry(module);
-  if (failed(entry)) return failure();
+  if (failed(entry))
+    return failure();
   if (entry->fields.empty())
     return module.emitError("C++ predicate contract requires a typed Entry input");
   // Validate the complete function, including logic removed by factorization.
@@ -333,14 +198,14 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
   if (!disableFilter && !hwModule.getName().endswith("_"))
     analysis.collect(result);
   auto symbol = hwModule.getName();
-  auto plan = analysis.plan();
-  if (!plan.factors.empty()) {
-    PredicateEmitter emitter(plan);
-    const auto &roots = plan.roots;
-    if (failed(emitScalar(module, result, "_residual", plan.factors,
+  if (!analysis.factors.empty()) {
+    std::string filter = "all";
+    for (Value factor : analysis.factors)
+      filter += " & " + analysis.expression(factor);
+    if (failed(emitScalar(module, result, "_residual", analysis.factors,
                           generatedOS, &*entry)))
       return failure();
-    for (auto query : llvm::enumerate(plan.queries))
+    for (auto query : llvm::enumerate(analysis.queries))
       if (failed(emitScalar(module, query.value(),
                             "_query" + std::to_string(query.index()), {},
                             generatedOS)))
@@ -351,24 +216,29 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
     for (unsigned i = 1; i < body.getNumArguments(); ++i) {
       unsigned width = cast<IntegerType>(body.getArgument(i).getType()).getWidth();
       generatedOS << ", [[maybe_unused]] ";
-      if (width <= 64) generatedOS << "std::uint64_t";
-      else generatedOS << "intention::Bits<" << width << ">";
+      if (width <= 64)
+        generatedOS << "std::uint64_t";
+      else
+        generatedOS << "intention::Bits<" << width << ">";
       generatedOS << " input" << i;
     }
     generatedOS << ") const {\n    using Mask = typename Columns::Mask;\n"
-                   "    const auto all = ~Mask{};\n    Mask matches = all;\n";
-    for (unsigned root : roots) {
-      emitter.emit(root, generatedOS, symbol, body.getNumArguments());
-      generatedOS << "    matches &= " << emitter.reference(root)
-                  << ";\n    if (matches.none()) return matches;\n";
+                   "    [[maybe_unused]] const auto all = ~Mask{};\n";
+    for (unsigned i = 0; i < analysis.queries.size(); ++i) {
+      generatedOS << "    const Mask query" << i << " = " << symbol << "_query"
+                  << i << "(";
+      if (entry->width <= 64)
+        generatedOS << "0";
+      else
+        generatedOS << "intention::Bits<" << entry->width << ">{0}";
+      for (unsigned j = 1; j < body.getNumArguments(); ++j)
+        generatedOS << ", input" << j;
+      generatedOS << ") != 0 ? all : Mask{};\n";
     }
-    generatedOS << "    return matches;\n  }\n};\n";
+    generatedOS << "    return " << filter << ";\n  }\n};\n";
     generatedOS
         << "\nstruct predicate_" << symbol << " : columns_" << symbol
-        << "_residual {\n  static constexpr std::uint64_t indexed_fields = "
-        << emitter.indexedFields() << ";\n";
-    emitter.emitIndexedFields(generatedOS);
-    generatedOS << "  template<class Columns, class... Inputs>\n"
+        << "_residual {\n  template<class Columns, class... Inputs>\n"
            "  typename Columns::Mask candidates(const Columns &current, "
            "Inputs... inputs) const {\n    return candidates_"
         << symbol << "{}(current, inputs...);\n  }\n};\n";

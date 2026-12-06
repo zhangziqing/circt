@@ -74,10 +74,10 @@ int main() {
 FIRRTL version 3.3.0
 circuit WidePredicate :
   module WidePredicate :
-    input entry : UInt<2>[206]
-    input key : UInt<2>
+    input entry : {active : UInt<1>, fields : UInt<2>[205]}
+    input key : UInt<128>
     output result : UInt<1>
-    connect result, eq(entry[205], key)
+    connect result, and(entry.active, and(eq(entry.fields[204], bits(key, 1, 0)), bits(key, 127, 127)))
 
 //--- wide-predicate.cpp
 #include "wide-predicate.hpp"
@@ -85,20 +85,26 @@ circuit WidePredicate :
 #include <cassert>
 struct Columns {
   using Mask = std::bitset<72>;
-  auto read(std::size_t) const { return intention::Bits<412>{0}; }
-  template<std::size_t Field> std::uint64_t field(std::size_t) const {
-    static_assert(Field == 205); return 2;
+  Mask active = ~Mask{};
+  auto read(std::size_t) const {
+    return intention::Bits<411>{2}.shift_left(intention::Bits<16>{408}) |
+           intention::Bits<411>{1}.shift_left(intention::Bits<16>{410});
   }
-  template<std::size_t Field> Mask equal(std::uint64_t key) const {
-    static_assert(Field == 205); return key == 2 ? ~Mask{} : Mask{};
+  template<std::size_t Field> std::uint64_t field(std::size_t) const {
+    static_assert(Field == 204); return 2;
+  }
+  template<std::size_t Field> const Mask &column() const {
+    static_assert(Field == 205); return active;
   }
 };
 int main() {
-  static_assert(predicate_WidePredicate::indexed(205));
-  static_assert(!predicate_WidePredicate::indexed(64));
   auto predicate = predicate_WidePredicate{};
   Columns columns;
-  assert(predicate.candidates(columns, 2).all());
-  assert(predicate.candidates(columns, 1).none());
-  assert(predicate(columns, 0, 2) == 1);
+  const auto key = intention::Bits<128>::from_words(
+      std::array<std::uint64_t, 2>{{2, UINT64_C(1) << 63}});
+  assert(predicate.candidates(columns, key).all());
+  assert(predicate.candidates(columns, intention::Bits<128>{2}).none());
+  assert(predicate(columns, 0, key) == 1);
+  assert(predicate(columns, 0, key | intention::Bits<128>{1}) == 0);
+  assert(WidePredicate(columns.read(0), key) == 1);
 }
