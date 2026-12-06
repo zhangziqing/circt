@@ -40,24 +40,25 @@ void valuePaths(firrtl::FIRRTLBaseType type, std::string path, llvm::SmallVector
     for (unsigned i = 0; i < vector.getNumElements(); ++i) valuePaths(vector.getElementType(), path + "[" + std::to_string(i) + "]", paths);
   } else paths.push_back(std::move(path));
 }
-int64_t cost(const Group &group, const ExportCpp::LayoutAnalysis &analysis) {
+int64_t cost(const Group &group, const ExportCpp::StorageAnalysis &analysis) {
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
   for (auto i : group) {
-    const auto &field = analysis.fields[i]; width += field.width;
-    reads.insert(field.reads.begin(), field.reads.end());
-    writes.insert(field.writes.begin(), field.writes.end());
-    accesses += field.computes.size();
+    width += analysis.entry.fields[i].width;
+    const auto &access = analysis.accesses[i];
+    reads.insert(access.reads.begin(), access.reads.end());
+    writes.insert(access.writes.begin(), access.writes.end());
+    accesses += access.computes.size();
   }
   unsigned words = (width + 63) / 64;
   int64_t result = (reads.size() * loadCost + writes.size() * storeCost) * words;
   for (unsigned i : group)
-    if (analysis.fields[i].indexed)
-      result += analysis.fields[i].writes.size() * (indexCost + (group.size() > 1 ? extractCost : 0));
+    if (analysis.accesses[i].indexed)
+      result += analysis.accesses[i].writes.size() * (indexCost + (group.size() > 1 ? extractCost : 0));
   if (group.size() > 1) {
     result += accesses * extractCost;
     for (unsigned write : writes)
-      if (llvm::any_of(group, [&](unsigned i) { return !analysis.fields[i].writes.count(write); })) result += rmwCost * words;
+      if (llvm::any_of(group, [&](unsigned i) { return !analysis.accesses[i].writes.count(write); })) result += rmwCost * words;
   }
   // Copying current/next includes the physical scalar's allocated bytes.
   result += width <= 8 ? 1 : width <= 16 ? 2 : width <= 32 ? 4 : words * 8;
@@ -66,11 +67,11 @@ int64_t cost(const Group &group, const ExportCpp::LayoutAnalysis &analysis) {
 } // namespace
 
 LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os) {
-  auto analyzed = analyzeCppLayout(module);
+  auto analyzed = analyzeStorage(module);
   if (failed(analyzed)) return failure();
   const auto &analysis = *analyzed;
   llvm::SmallVector<Group> groups;
-  for (unsigned i = 0; i < analysis.fields.size(); ++i) groups.push_back({i});
+  for (unsigned i = 0; i < analysis.entry.fields.size(); ++i) groups.push_back({i});
   for (;;) {
     int64_t gain = 0;
     unsigned selected = 0;
@@ -79,8 +80,9 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os)
       unsigned width = 0;
       bool eligible = true;
       for (unsigned f : merged) {
-        const auto &field = analysis.fields[f]; width += field.width;
-        eligible &= field.width != 1 && !field.uncertain && (!field.reads.empty() || !field.writes.empty());
+        const auto &field = analysis.entry.fields[f]; width += field.width;
+        const auto &access = analysis.accesses[f];
+        eligible &= field.width != 1 && !access.uncertain && (!access.reads.empty() || !access.writes.empty());
       }
       if (!eligible || width > 128) continue;
       auto improvement = cost(groups[i], analysis) + cost(groups[i + 1], analysis) - cost(merged, analysis);
@@ -93,45 +95,45 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os)
   exportCppRuntime(os);
   os << "#include <bitset>\n#include <utility>\n\nstruct layout_" << analysis.name << " {\n";
   os << "  using FieldWidths = std::integer_sequence<unsigned";
-  for (auto &field : analysis.fields) os << ", " << field.width;
-  os << ">;\n  static constexpr unsigned field_count = " << analysis.fields.size() << ";\n";
+  for (auto &field : analysis.entry.fields) os << ", " << field.width;
+  os << ">;\n  static constexpr unsigned field_count = " << analysis.entry.fields.size() << ";\n";
   auto array = [&](StringRef name, auto get) {
     os << "  inline static constexpr unsigned " << name << "[field_count]{";
-    for (auto f : llvm::enumerate(analysis.fields)) { if (f.index()) os << ", "; os << get(f.index()); }
+    for (auto f : llvm::enumerate(analysis.entry.fields)) { if (f.index()) os << ", "; os << get(f.index()); }
     os << "};\n";
   };
-  array("widths", [&](unsigned i) { return analysis.fields[i].width; });
-  array("offsets", [&](unsigned i) { return analysis.fields[i].offset; });
-  llvm::SmallVector<unsigned> groupOf(analysis.fields.size()), shift(analysis.fields.size());
+  array("widths", [&](unsigned i) { return analysis.entry.fields[i].width; });
+  array("offsets", [&](unsigned i) { return analysis.entry.fields[i].offset; });
+  llvm::SmallVector<unsigned> groupOf(analysis.entry.fields.size()), shift(analysis.entry.fields.size());
   for (auto g : llvm::enumerate(groups)) {
     unsigned width = 0;
     os << "  // group " << g.index() << ":";
     for (unsigned f : g.value()) {
-      groupOf[f] = g.index(); shift[f] = width; width += analysis.fields[f].width;
-      os << " " << analysis.fields[f].path;
+      groupOf[f] = g.index(); shift[f] = width; width += analysis.entry.fields[f].width;
+      os << " " << analysis.entry.fields[f].path;
     }
     os << "; cost=" << cost(g.value(), analysis) << "\n";
   }
   array("groups", [&](unsigned i) { return groupOf[i]; });
   array("shifts", [&](unsigned i) { return shift[i]; });
-  unsigned width = *firrtl::getBitWidth(analysis.entry), next = 0;
+  unsigned width = *firrtl::getBitWidth(analysis.entry.type), next = 0;
   os << "  static constexpr unsigned width = " << width << ";\n";
-  auto entryType = valueType(analysis.entry, os, next);
+  auto entryType = valueType(analysis.entry.type, os, next);
   os << "  using Entry = " << entryType << ";\n";
   llvm::SmallVector<std::string> paths;
-  valuePaths(analysis.entry, "value", paths);
+  valuePaths(analysis.entry.type, "value", paths);
   os << "  static Entry unpack(const intention::Bits<width> &bits) {\n    Entry value{};\n";
-  for (auto f : llvm::enumerate(analysis.fields))
+  for (auto f : llvm::enumerate(analysis.entry.fields))
     os << "    " << paths[f.index()] << " = bits.template slice<" << f.value().offset + f.value().width - 1
        << ", " << f.value().offset << ">()" << (isa<firrtl::SIntType>(f.value().type) ? ".as_sint()" : "") << ";\n";
   os << "    return value;\n  }\n  static intention::Bits<width> pack(const Entry &value) {\n    intention::Bits<width> bits;\n";
-  for (auto f : llvm::enumerate(analysis.fields))
+  for (auto f : llvm::enumerate(analysis.entry.fields))
     os << "    bits = bits | intention::Bits<width>{" << paths[f.index()] << ".as_uint()}.shift_left(intention::Bits<64>{" << f.value().offset << "});\n";
   os << "    return bits;\n  }\n";
   llvm::SmallVector<unsigned> groupWidths;
   for (auto &group : groups) {
     unsigned bits = 0;
-    for (unsigned f : group) bits += analysis.fields[f].width;
+    for (unsigned f : group) bits += analysis.entry.fields[f].width;
     groupWidths.push_back(bits);
   }
   os << "  inline static constexpr unsigned group_widths[" << groups.size() << "]{";

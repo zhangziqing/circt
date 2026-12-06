@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#ifndef CIRCT_CPP_LAYOUT_ANALYSIS_H
-#define CIRCT_CPP_LAYOUT_ANALYSIS_H
+#ifndef CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
+#define CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
+#include "Entry.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include <set>
 
 namespace circt::ExportCpp {
-struct LayoutField {
-  std::string path;
-  firrtl::FIRRTLBaseType type;
-  unsigned offset, width;
+struct FieldAccess {
   std::set<unsigned> reads, writes, computes;
   bool indexed = false;
   bool uncertain = false;
 };
-struct LayoutAnalysis {
-  firrtl::FIRRTLBaseType entry;
+struct StorageAnalysis {
+  EntrySchema entry;
   std::string name;
-  llvm::SmallVector<LayoutField> fields;
+  llvm::SmallVector<FieldAccess> accesses;
 };
-mlir::FailureOr<LayoutAnalysis> analyzeCppLayout(mlir::ModuleOp module);
+mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
 } // namespace circt::ExportCpp
 #endif

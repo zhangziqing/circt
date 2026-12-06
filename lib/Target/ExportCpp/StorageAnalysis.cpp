@@ -42,28 +42,9 @@ Value aggregateRoot(Value value) {
   }
   return value;
 }
-LogicalResult collect(firrtl::FIRRTLBaseType type, StringRef path,
-                      unsigned &offset, ExportCpp::LayoutAnalysis &analysis) {
-  if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
-    for (auto field : llvm::reverse(bundle.getElements())) {
-      if (field.isFlip) return failure();
-      if (failed(collect(field.type, (path + "." + field.name.getValue()).str(), offset, analysis))) return failure();
-    }
-  } else if (auto vector = dyn_cast<firrtl::FVectorType>(type)) {
-    for (unsigned i = 0; i < vector.getNumElements(); ++i)
-      if (failed(collect(vector.getElementType(), path.str() + "[" + std::to_string(i) + "]", offset, analysis))) return failure();
-  } else {
-    if (!isa<firrtl::UIntType, firrtl::SIntType>(type)) return failure();
-    auto width = type.getBitWidthOrSentinel();
-    if (width <= 0) return failure();
-    analysis.fields.push_back({path.str(), type, offset, unsigned(width), {}, {}, {}});
-    offset += width;
-  }
-  return success();
-}
 } // namespace
 
-FailureOr<ExportCpp::LayoutAnalysis> ExportCpp::analyzeCppLayout(ModuleOp module) {
+FailureOr<ExportCpp::StorageAnalysis> ExportCpp::analyzeStorage(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
   if (!llvm::hasSingleElement(circuits)) {
     module.emitError("C++ layout requires one Storage context circuit"); return failure();
@@ -73,19 +54,20 @@ FailureOr<ExportCpp::LayoutAnalysis> ExportCpp::analyzeCppLayout(ModuleOp module
   if (modules.empty() || (*modules.begin()).getNumPorts() == 0) {
     module.emitError("C++ layout requires a typed Entry input"); return failure();
   }
-  LayoutAnalysis analysis;
+  StorageAnalysis analysis;
   auto first = *modules.begin();
-  analysis.entry = dyn_cast<firrtl::FIRRTLBaseType>(first.getBodyBlock()->getArgument(0).getType());
+  auto schema = EntrySchema::get(first.getBodyBlock()->getArgument(0).getType());
   analysis.name = first.getName().str();
-  unsigned offset = 0;
-  if (!analysis.entry || failed(collect(analysis.entry, "", offset, analysis)) || analysis.fields.empty()) {
+  if (failed(schema)) {
     first.emitError("C++ layout requires nonempty passive fields with known widths"); return failure();
   }
+  analysis.entry = std::move(*schema);
+  analysis.accesses.resize(analysis.entry.fields.size());
   unsigned site = 0;
   for (auto function : modules) {
     if (!function.getNumPorts()) continue;
     auto entry = function.getBodyBlock()->getArgument(0);
-    if (entry.getType() != analysis.entry) {
+    if (entry.getType() != analysis.entry.type) {
       function.emitError("Storage functions must share one Entry type"); return failure();
     }
     unsigned bulk = site++;
@@ -93,10 +75,11 @@ FailureOr<ExportCpp::LayoutAnalysis> ExportCpp::analyzeCppLayout(ModuleOp module
       unsigned current = site++;
       auto mark = [&](std::optional<Range> range, bool write, bool compute, unsigned at) {
         if (!range) return;
-        for (auto &field : analysis.fields)
-          if (field.offset < range->first + range->second && range->first < field.offset + field.width) {
-            (write ? field.writes : field.reads).insert(at);
-            if (compute) field.computes.insert(current);
+        for (auto field : llvm::enumerate(analysis.entry.fields))
+          if (field.value().offset < range->first + range->second && range->first < field.value().offset + field.value().width) {
+            auto &access = analysis.accesses[field.index()];
+            (write ? access.writes : access.reads).insert(at);
+            if (compute) access.computes.insert(current);
           }
       };
       if (auto connect = dyn_cast<firrtl::FConnectLike>(op)) {
@@ -107,7 +90,7 @@ FailureOr<ExportCpp::LayoutAnalysis> ExportCpp::analyzeCppLayout(ModuleOp module
         if (function.getName().startswith("StorageWrite_") && source) return;
         mark(source, false, false, bulk);
         auto root = aggregateRoot(connect.getDest());
-        if (!function.getName().startswith("StorageRead_") && root != entry && root.getType() == analysis.entry &&
+        if (!function.getName().startswith("StorageRead_") && root != entry && root.getType() == analysis.entry.type &&
             !(function.getName().startswith("StorageWrite_") && source))
           mark(selection(connect.getDest(), root), true, false, bulk);
         return;
@@ -115,8 +98,8 @@ FailureOr<ExportCpp::LayoutAnalysis> ExportCpp::analyzeCppLayout(ModuleOp module
       auto name = op->getName().getStringRef();
       if (name == "firrtl.subaccess") {
         auto range = selection(op->getOperand(0), entry);
-        for (auto &field : analysis.fields)
-          if (!range || (field.offset < range->first + range->second && range->first < field.offset + field.width)) field.uncertain = true;
+        for (auto field : llvm::enumerate(analysis.entry.fields))
+          if (!range || (field.value().offset < range->first + range->second && range->first < field.value().offset + field.value().width)) analysis.accesses[field.index()].uncertain = true;
       }
       if (function.getName().startswith("StoragePredicate_") && name == "firrtl.eq") {
         // Estimate the maintenance of potential scalar equality indices. The
@@ -131,8 +114,8 @@ FailureOr<ExportCpp::LayoutAnalysis> ExportCpp::analyzeCppLayout(ModuleOp module
         };
         for (unsigned i = 0; i < 2; ++i)
           if (auto range = selection(op->getOperand(i), entry); range && !depends(op->getOperand(1 - i)))
-            for (auto &field : analysis.fields)
-              if (range->first == field.offset && range->second == field.width && field.width > 1 && field.width <= 64) field.indexed = true;
+            for (auto field : llvm::enumerate(analysis.entry.fields))
+              if (range->first == field.value().offset && range->second == field.value().width && field.value().width > 1 && field.value().width <= 64) analysis.accesses[field.index()].indexed = true;
       }
       if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) || name == "firrtl.node" ||
           name == "firrtl.asUInt" || name == "firrtl.asSInt") return;
