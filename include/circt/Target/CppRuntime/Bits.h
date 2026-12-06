@@ -10,6 +10,9 @@
 
 namespace intention {
 namespace bits_detail {
+template<class Integer> constexpr bool is_integer_v =
+    std::is_integral_v<Integer> || std::is_same_v<Integer, __int128_t> ||
+    std::is_same_v<Integer, __uint128_t>;
 constexpr unsigned maximum(unsigned a, unsigned b) { return a > b ? a : b; }
 constexpr unsigned dynamic_left_width(unsigned width, unsigned shift) {
   return shift >= 20 ? 0 : width + (unsigned{1} << shift) - 1;
@@ -67,9 +70,9 @@ public:
     if constexpr (Words > 1) value_[1] = static_cast<std::uint64_t>(value >> 64);
     normalize();
   }
-  template<class Integer, std::enable_if_t<std::is_integral_v<Integer>, int> = 0>
+  template<class Integer, std::enable_if_t<bits_detail::is_integer_v<Integer>, int> = 0>
   constexpr explicit Bits(Integer value) : Bits(static_cast<__uint128_t>(value)) {
-    if constexpr (std::is_signed_v<Integer>)
+    if constexpr (std::is_signed_v<Integer> || std::is_same_v<Integer, __int128_t>)
       if (value < 0) for (unsigned i = 2; i < Words; ++i) value_[i] = ~std::uint64_t{0};
     normalize();
   }
@@ -106,8 +109,12 @@ public:
   template<unsigned Other, bool Sign> constexpr Bits &assign(const Bits<Other, Sign> &other) {
     *this = Bits{other}; return *this;
   }
+  template<class Integer, std::enable_if_t<bits_detail::is_integer_v<Integer>, int> = 0>
+  constexpr Bits &assign(Integer value) { *this = Bits{value}; return *this; }
   constexpr Bits &assign(__uint128_t value) { *this = Bits{value}; return *this; }
   template<unsigned Other, bool Sign> constexpr Bits &operator=(const Bits<Other, Sign> &other) { return assign(other); }
+  template<class Integer, std::enable_if_t<bits_detail::is_integer_v<Integer>, int> = 0>
+  constexpr Bits &operator=(Integer value) { return assign(value); }
   constexpr Bits &operator=(__uint128_t value) { return assign(value); }
 
   template<unsigned Other> constexpr Bits<bits_detail::maximum(Width, Other) + 1, Signed>

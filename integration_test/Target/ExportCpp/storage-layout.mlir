@@ -1,6 +1,7 @@
 // RUN: split-file %s %t
 // RUN: split-file %CIRCT_SOURCE%/test/Dialect/FIRRTL/cpp-storage-layout.fir %t/layout
 // RUN: firtool --emit-cpp --cpp-storage-layout %t/layout/grouped.fir -o %t/layout.hpp
+// RUN: firtool --emit-cpp --cpp-storage-layout %t/signed.fir -o %t/signed.hpp
 // RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%t %t/check.cpp -o %t/check
 // RUN: %t/check
 // RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%INC% %t/bits.cpp -o %t/bits-check
@@ -11,6 +12,7 @@
 
 //--- check.cpp
 #include "layout.hpp"
+#include "signed.hpp"
 #include <cassert>
 using Layout = layout_Storage_0;
 static_assert(Layout::groups[3] == Layout::groups[4]);
@@ -36,12 +38,41 @@ int main() {
   assert(static_cast<bool>(entry.f_vmask == bits.slice<127, 0>()));
   entry.f_pair.f_a = 5;
   assert((Layout::pack(entry).slice<148, 146>().to_uint64() == 5));
+  layout_StorageSigned::Entry signedEntry{};
+  signedEntry.f_value = -1;
+  const auto packed = layout_StorageSigned::pack(signedEntry);
+  assert(packed.word(0) == UINT64_MAX && packed.word(1) == UINT64_MAX &&
+         packed.word(2) == 1);
+  assert(static_cast<bool>(layout_StorageSigned::unpack(packed).f_value ==
+                          intention::Bits<129, true>{-1}));
 }
+
+//--- signed.fir
+FIRRTL version 3.3.0
+circuit StorageSigned :
+  module StorageSigned :
+    input argument_0 : {value : SInt<129>}
 
 //--- bits.cpp
 #include "circt/Target/CppRuntime/Bits.h"
 #include <cassert>
 using intention::Bits;
+template<unsigned Width, bool Signed, class Integer>
+constexpr bool checkAssignment(Integer source) {
+  const Bits<Width, Signed> constructed{source};
+  Bits<Width, Signed> assigned, named;
+  assigned = source;
+  named.assign(source);
+  return static_cast<bool>(assigned == constructed) &&
+         static_cast<bool>(named == constructed);
+}
+static_assert(checkAssignment<129, true>(-1));
+static_assert(checkAssignment<129, false>(-1));
+static_assert(checkAssignment<1434, true>(std::int64_t{-1}));
+static_assert(checkAssignment<129, true>(__int128_t{-1}));
+static_assert(checkAssignment<129, true>(~__uint128_t{0}));
+static_assert(Bits<129, true>{__int128_t{-1}}.word(2) == 1);
+static_assert(Bits<129, true>{~__uint128_t{0}}.word(2) == 0);
 int main() {
   const auto all = ~Bits<128>{0};
   const auto carry = all + Bits<128>{1};
