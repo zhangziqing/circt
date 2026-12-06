@@ -1,4 +1,5 @@
 ; RUN: split-file %s %t
+; RUN: firtool --emit-cpp --cpp-predicate %t/graph.fir | FileCheck %s --check-prefix=GRAPH
 ; RUN: firtool --emit-cpp --cpp-predicate %t/indexed.fir | FileCheck %s --check-prefix=INDEXED
 ; RUN: firtool --emit-cpp --cpp-predicate --cpp-disable-filter %t/indexed.fir | FileCheck %s --check-prefix=DISABLED
 ; RUN: firtool --emit-cpp --cpp-predicate %t/wide.fir | FileCheck %s --check-prefix=WIDE
@@ -71,3 +72,42 @@ circuit Internal :
     input entry : {key : UInt<8>, other : UInt<8>}
     output result : UInt<1>
     connect result, eq(entry.key, entry.other)
+
+; The scalar gate runs before Entry-dependent work. The shared bit is loaded
+; once, both OR nodes keep their dependencies, and the comparison is residual.
+; GRAPH-LABEL: struct columns_PredicateDAG_residual
+; GRAPH-NOT: field<1>
+; GRAPH-NOT: field<2>
+; GRAPH: field<0>
+; GRAPH-NOT: field<1>
+; GRAPH-NOT: field<2>
+; GRAPH: };
+; GRAPH-LABEL: struct candidates_PredicateDAG
+; GRAPH: const auto [[GATE:query[0-9]+]] =
+; GRAPH-NEXT: matches &= ([[GATE]] != 0 ? all : Mask{});
+; GRAPH-NEXT: if (matches.none()) return matches;
+; GRAPH: const Mask [[BIT:node[0-9]+]] = current.template column<2>();
+; GRAPH: const Mask [[FIRST:node[0-9]+]] = [[BIT]] |
+; GRAPH: matches &= [[FIRST]];
+; GRAPH-NEXT: if (matches.none()) return matches;
+; GRAPH-NOT: column<2>()
+; GRAPH: const Mask [[OTHER:node[0-9]+]] = current.template column<1>();
+; GRAPH-NEXT: const Mask [[SECOND:node[0-9]+]] = [[BIT]] | [[OTHER]];
+; GRAPH: matches &= [[SECOND]];
+; GRAPH-NOT: column<2>()
+; GRAPH: return matches;
+; GRAPH-LABEL: struct predicate_PredicateDAG
+; GRAPH-NEXT: static constexpr std::uint64_t indexed_fields = 0;
+
+;--- graph.fir
+FIRRTL version 3.3.0
+circuit PredicateDAG :
+  module PredicateDAG :
+    input entry : {a : UInt<1>, b : UInt<1>, data : UInt<8>}
+    input query : UInt<8>
+    output result : UInt<1>
+    node first = or(entry.a, bits(query, 0, 0))
+    node second = or(entry.a, entry.b)
+    node external = lt(query, UInt<8>(128))
+    node residual = lt(entry.data, query)
+    connect result, and(and(first, second), and(external, residual))
