@@ -1,15 +1,15 @@
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   ${CIRCT_SOURCE_DIR}/include/circt/Target/CppRuntime/Bits.h)
 file(READ ${CIRCT_SOURCE_DIR}/include/circt/Target/CppRuntime/Bits.h CPP_RUNTIME)
-configure_file(CppRuntime.inc.in CppRuntime.inc @ONLY)
+configure_file(Runtime.inc.in Runtime.inc @ONLY)
 
 add_circt_translation_library(CIRCTExportCpp
-  ExportCpp.cpp
-  CppBits.cpp
-  CppLayoutAnalysis.cpp
-  CppLayout.cpp
-  CppPredicate.cpp
-  CppColumns.cpp
+  NativeEmitter.cpp
+  FunctionEmitter.cpp
+  StorageAnalysis.cpp
+  StorageEmitter.cpp
+  Predicate.cpp
+  Entry.cpp
 
   LINK_COMPONENTS
   Core

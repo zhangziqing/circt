@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#include "CppLayoutAnalysis.h"
+#include "StorageAnalysis.h"
 #include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/StringExtras.h"
 #include <numeric>

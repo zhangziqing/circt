@@ -14,7 +14,7 @@ using namespace mlir;
 
 void ExportCpp::exportCppRuntime(llvm::raw_ostream &os) {
   static constexpr const char runtime[] =
-#include "CppRuntime.inc"
+#include "Runtime.inc"
       ;
   os << runtime << "\n";
 }
