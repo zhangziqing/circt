@@ -19,6 +19,10 @@ static_assert(Layout::groups[3] == Layout::groups[4]);
 static_assert(Layout::groups[1] != Layout::groups[2]);
 int main() {
   Layout::State<72> state;
+  const auto &view = state;
+  static_assert(!std::is_const_v<std::remove_reference_t<decltype(state.group<0>())>>);
+  static_assert(std::is_const_v<std::remove_reference_t<decltype(view.group<0>())>>);
+  static_assert(std::is_same_v<decltype(view.group<Layout::groups[5]>()), const std::bitset<72> &>);
   static_assert(std::is_same_v<decltype(state.column<5>()), const std::bitset<72> &>);
   const auto mask = intention::Bits<128>::from_words(0x8000000000000001ULL, 0xfedcba9876543210ULL);
   state.set<0>(0, mask);

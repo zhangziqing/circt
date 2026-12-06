@@ -10,24 +10,31 @@ namespace {
 std::string member(StringRef name) {
   std::string result = "f_";
   for (unsigned char c : name)
-    if (llvm::isAlnum(c) && c != 'Z') result += c;
-    else result += "Z" + llvm::utohexstr(c);
+    if (llvm::isAlnum(c) && c != 'Z')
+      result += c;
+    else
+      result += "Z" + llvm::utohexstr(c);
   return result;
 }
-std::string valueType(firrtl::FIRRTLBaseType type, llvm::raw_ostream &os, unsigned &next) {
+std::string valueType(firrtl::FIRRTLBaseType type, llvm::raw_ostream &os,
+                      unsigned &next) {
   if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
     llvm::SmallVector<std::pair<std::string, std::string>> members;
     for (auto field : bundle.getElements())
-      members.push_back({valueType(field.type, os, next), member(field.name.getValue())});
+      members.push_back(
+          {valueType(field.type, os, next), member(field.name.getValue())});
     auto name = "Record" + std::to_string(next++);
     os << "  struct " << name << " {\n";
-    for (auto &field : members) os << "    " << field.first << " " << field.second << "{};\n";
+    for (auto &field : members)
+      os << "    " << field.first << " " << field.second << "{};\n";
     os << "  };\n";
     return name;
   }
   if (auto vector = dyn_cast<firrtl::FVectorType>(type))
-    return "std::array<" + valueType(vector.getElementType(), os, next) + ", " + std::to_string(vector.getNumElements()) + ">";
-  return "intention::Bits<" + std::to_string(type.getBitWidthOrSentinel()) + (isa<firrtl::SIntType>(type) ? ", true>" : ">");
+    return "std::array<" + valueType(vector.getElementType(), os, next) + ", " +
+           std::to_string(vector.getNumElements()) + ">";
+  return "intention::Bits<" + std::to_string(type.getBitWidthOrSentinel()) +
+         (isa<firrtl::SIntType>(type) ? ", true>" : ">");
 }
 std::string valuePath(const ExportCpp::EntrySchema &entry,
                       const ExportCpp::EntryField &field) {
@@ -48,18 +55,25 @@ std::string valuePath(const ExportCpp::EntrySchema &entry,
 } // namespace
 
 LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
-                                      const LayoutPlan &layout,
-                                      llvm::raw_ostream &os) {
+                                     const LayoutPlan &layout,
+                                     llvm::raw_ostream &os) {
   const auto &groups = layout.groups;
   os << "#pragma once\n";
   emitBitsRuntime(os);
-  os << "#include <bitset>\n#include <utility>\n\nstruct layout_" << name << " {\n";
+  os << "#include <bitset>\n#include <utility>\n\nstruct layout_" << name
+     << " {\n";
   os << "  using FieldWidths = std::integer_sequence<unsigned";
-  for (auto &field : entry.fields) os << ", " << field.width;
-  os << ">;\n  static constexpr unsigned field_count = " << entry.fields.size() << ";\n";
+  for (auto &field : entry.fields)
+    os << ", " << field.width;
+  os << ">;\n  static constexpr unsigned field_count = " << entry.fields.size()
+     << ";\n";
   auto array = [&](StringRef name, auto get) {
     os << "  inline static constexpr unsigned " << name << "[field_count]{";
-    for (auto f : llvm::enumerate(entry.fields)) { if (f.index()) os << ", "; os << get(f.index()); }
+    for (auto f : llvm::enumerate(entry.fields)) {
+      if (f.index())
+        os << ", ";
+      os << get(f.index());
+    }
     os << "};\n";
   };
   array("widths", [&](unsigned i) { return entry.fields[i].width; });
@@ -77,32 +91,53 @@ LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
   auto entryType = valueType(entry.type, os, next);
   os << "  using Entry = " << entryType << ";\n";
   llvm::SmallVector<std::string> paths;
-  for (const auto &field : entry.fields) paths.push_back(valuePath(entry, field));
-  os << "  static Entry unpack(const intention::Bits<width> &bits) {\n    Entry value{};\n";
+  for (const auto &field : entry.fields)
+    paths.push_back(valuePath(entry, field));
+  os << "  static Entry unpack(const intention::Bits<width> &bits) {\n    "
+        "Entry value{};\n";
   for (auto f : llvm::enumerate(entry.fields))
-    os << "    " << paths[f.index()] << " = bits.template slice<" << f.value().offset + f.value().width - 1
-       << ", " << f.value().offset << ">()" << (isa<firrtl::SIntType>(f.value().type) ? ".as_sint()" : "") << ";\n";
-  os << "    return value;\n  }\n  static intention::Bits<width> pack(const Entry &value) {\n    intention::Bits<width> bits;\n";
+    os << "    " << paths[f.index()] << " = bits.template slice<"
+       << f.value().offset + f.value().width - 1 << ", " << f.value().offset
+       << ">()" << (isa<firrtl::SIntType>(f.value().type) ? ".as_sint()" : "")
+       << ";\n";
+  os << "    return value;\n  }\n  static intention::Bits<width> pack(const "
+        "Entry &value) {\n    intention::Bits<width> bits;\n";
   for (auto f : llvm::enumerate(entry.fields))
-    os << "    bits = bits | intention::Bits<width>{" << paths[f.index()] << ".as_uint()}.shift_left(intention::Bits<64>{" << f.value().offset << "});\n";
+    os << "    bits = bits | intention::Bits<width>{" << paths[f.index()]
+       << ".as_uint()}.shift_left(intention::Bits<64>{" << f.value().offset
+       << "});\n";
   os << "    return bits;\n  }\n";
   llvm::SmallVector<unsigned> groupWidths;
-  for (const auto &group : groups) groupWidths.push_back(group.width);
-  os << "  inline static constexpr unsigned group_widths[" << groups.size() << "]{";
+  for (const auto &group : groups)
+    groupWidths.push_back(group.width);
+  os << "  inline static constexpr unsigned group_widths[" << groups.size()
+     << "]{";
   llvm::interleaveComma(groupWidths, os);
   os << "};\n  template<std::size_t Entries> struct State {\n";
   for (auto group : llvm::enumerate(groupWidths)) {
     auto bits = group.value();
-    if (bits == 1) os << "    std::bitset<Entries>";
-    else if (bits <= 64) os << "    std::array<std::uint" << (bits <= 8 ? 8 : bits <= 16 ? 16 : bits <= 32 ? 32 : 64) << "_t, Entries>";
-    else os << "    std::array<intention::Bits<" << bits << ">, Entries>";
+    if (bits == 1)
+      os << "    std::bitset<Entries>";
+    else if (bits <= 64)
+      os << "    std::array<std::uint"
+         << (bits <= 8    ? 8
+             : bits <= 16 ? 16
+             : bits <= 32 ? 32
+                          : 64)
+         << "_t, Entries>";
+    else
+      os << "    std::array<intention::Bits<" << bits << ">, Entries>";
     os << " group_" << group.index() << "{};\n";
   }
-  os << "    template<std::size_t Group> auto &group() {\n      static_assert(Group < " << groups.size() << ", \"invalid physical group\");\n";
+  os << "    template<std::size_t Group, class Self>\n"
+        "    static auto &getGroup(Self &self) {\n      static_assert(Group < "
+     << groups.size() << ", \"invalid physical group\");\n";
   for (unsigned g = 0; g < groups.size(); ++g)
-    os << "      " << (g ? "else " : "") << "if constexpr (Group == " << g << ") return group_" << g << ";\n";
+    os << "      " << (g ? "else " : "") << "if constexpr (Group == " << g
+       << ") return self.group_" << g << ";\n";
   os << R"cpp(    }
-    template<std::size_t Group> const auto &group() const { return const_cast<State *>(this)->template group<Group>(); }
+    template<std::size_t Group> auto &group() { return getGroup<Group>(*this); }
+    template<std::size_t Group> const auto &group() const { return getGroup<Group>(*this); }
     template<std::size_t Field> const auto &column() const {
       static_assert(Field < field_count, "invalid logical field");
       return group<groups[Field]>();
