@@ -28,10 +28,24 @@ using namespace circt::ExportCpp;
 namespace {
 // Only complete, representable conjunctive factors may be discharged. In
 // particular, an Entry bit inside a mixed OR is not a necessary condition.
+struct PredicatePlan {
+  struct Node {
+    Value value;
+    std::optional<unsigned> column, query;
+    llvm::SmallVector<unsigned> inputs;
+    unsigned cost = 0;
+  };
+  Value entry;
+  llvm::SmallVector<Value> factors, queries;
+  llvm::SmallVector<Node> nodes;
+  llvm::SmallVector<unsigned> roots;
+};
+
 class PredicateAnalysis {
 public:
   PredicateAnalysis(Value entry, const EntrySchema &schema)
       : entry(entry), schema(schema) {
+    result.entry = entry;
     for (const auto &field : schema.fields)
       if (field.width == 1) eligibleBits.insert(field.offset);
   }
@@ -125,7 +139,7 @@ public:
       return;
     }
     if (representable(value))
-      factors.push_back(value);
+      result.factors.push_back(value);
   }
   // Intern SSA values into a DAG. Query-only values are scalar nodes; Entry
   // bits, indexed equalities and Boolean operators produce masks. Shared nodes
@@ -133,7 +147,7 @@ public:
   unsigned schedule(Value value) {
     if (auto found = scheduled.find(value); found != scheduled.end())
       return found->second;
-    Node node;
+    PredicatePlan::Node node;
     node.value = value;
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
       for (auto column : llvm::enumerate(schema.fields)) {
@@ -142,10 +156,10 @@ public:
           node.cost = 1;
           break;
         }
-        }
+      }
     } else if (!dependsOnEntry(value)) {
-      node.query = queries.size();
-      queries.push_back(value);
+      node.query = result.queries.size();
+      result.queries.push_back(value);
     } else if (auto equal = equality(value)) {
       node.column = equal->column;
       node.inputs.push_back(schedule(equal->key));
@@ -154,42 +168,55 @@ public:
       for (Value operand : value.getDefiningOp()->getOperands()) {
         unsigned input = schedule(operand);
         node.inputs.push_back(input);
-        node.cost = std::max(node.cost, nodes[input].cost);
+        node.cost = std::max(node.cost, result.nodes[input].cost);
       }
     }
-    unsigned index = nodes.size();
-    nodes.push_back(std::move(node));
+    unsigned index = result.nodes.size();
+    result.nodes.push_back(std::move(node));
     scheduled[value] = index;
     return index;
   }
-  llvm::SmallVector<unsigned> plan() {
-    llvm::SmallVector<unsigned> roots;
-    for (Value factor : factors)
+  PredicatePlan plan() {
+    auto &roots = result.roots;
+    for (Value factor : result.factors)
       roots.push_back(schedule(factor));
     // Necessary conjuncts may commute: scalar gates, then bitmaps, then hash
     // lookups. Residual comparisons execute only on surviving candidates.
     std::stable_sort(roots.begin(), roots.end(), [&](unsigned a, unsigned b) {
-      return nodes[a].cost < nodes[b].cost;
+      return result.nodes[a].cost < result.nodes[b].cost;
     });
-    return roots;
+    return std::move(result);
   }
+
+private:
+  Value entry;
+  const EntrySchema &schema;
+  std::set<unsigned> eligibleBits;
+  llvm::DenseMap<Value, bool> dependencies;
+  llvm::DenseMap<Value, unsigned> scheduled;
+  PredicatePlan result;
+};
+
+class PredicateEmitter {
+public:
+  explicit PredicateEmitter(const PredicatePlan &plan) : plan(plan) {}
   uint64_t indexedFields() const {
     uint64_t fields = 0;
-    for (const auto &node : nodes)
+    for (const auto &node : plan.nodes)
       if (node.column && *node.column < 64 && !node.inputs.empty())
         fields |= uint64_t{1} << *node.column;
     return fields;
   }
   void emitIndexedFields(llvm::raw_ostream &os) const {
     std::set<unsigned> fields;
-    for (const auto &node : nodes)
+    for (const auto &node : plan.nodes)
       if (node.column && !node.inputs.empty()) fields.insert(*node.column);
     os << "  static constexpr bool indexed([[maybe_unused]] std::size_t field) { return false";
     for (unsigned field : fields) os << " || field == " << field;
     os << "; }\n";
   }
   std::string reference(unsigned index) {
-    if (auto query = nodes[index].query)
+    if (auto query = plan.nodes[index].query)
       return "(query" + std::to_string(*query) + " != 0 ? all : Mask{})";
     return "node" + std::to_string(index);
   }
@@ -197,13 +224,13 @@ public:
             unsigned numInputs) {
     if (!emitted.insert(index).second)
       return;
-    const auto &node = nodes[index];
+    const auto &node = plan.nodes[index];
     for (unsigned input : node.inputs)
       emit(input, os, symbol, numInputs);
     if (node.query) {
       os << "    const auto query" << *node.query << " = " << symbol << "_query"
          << *node.query << "(";
-      auto width = cast<IntegerType>(entry.getType()).getWidth();
+      auto width = cast<IntegerType>(plan.entry.getType()).getWidth();
       if (width <= 64) os << "0";
       else os << "intention::Bits<" << width << ">{0}";
       for (unsigned i = 1; i < numInputs; ++i)
@@ -217,7 +244,7 @@ public:
         os << "current.template column<" << *node.column << ">();\n";
       else
         os << "current.template equal<" << *node.column << ">(query"
-           << *nodes[node.inputs.front()].query << ");\n";
+           << *plan.nodes[node.inputs.front()].query << ");\n";
       return;
     }
     auto name = node.value.getDefiningOp()->getName().getStringRef();
@@ -234,21 +261,9 @@ public:
     }
     os << ";\n";
   }
-  llvm::SmallVector<Value> factors, queries;
 
 private:
-  struct Node {
-    Value value;
-    std::optional<unsigned> column, query;
-    llvm::SmallVector<unsigned> inputs;
-    unsigned cost = 0;
-  };
-  Value entry;
-  const EntrySchema &schema;
-  std::set<unsigned> eligibleBits;
-  llvm::DenseMap<Value, bool> dependencies;
-  llvm::DenseMap<Value, unsigned> scheduled;
-  llvm::SmallVector<Node> nodes;
+  const PredicatePlan &plan;
   std::set<unsigned> emitted;
 };
 
@@ -318,12 +333,14 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
   if (!disableFilter && !hwModule.getName().endswith("_"))
     analysis.collect(result);
   auto symbol = hwModule.getName();
-  if (!analysis.factors.empty()) {
-    auto roots = analysis.plan();
-    if (failed(emitScalar(module, result, "_residual", analysis.factors,
+  auto plan = analysis.plan();
+  if (!plan.factors.empty()) {
+    PredicateEmitter emitter(plan);
+    const auto &roots = plan.roots;
+    if (failed(emitScalar(module, result, "_residual", plan.factors,
                           generatedOS, &*entry)))
       return failure();
-    for (auto query : llvm::enumerate(analysis.queries))
+    for (auto query : llvm::enumerate(plan.queries))
       if (failed(emitScalar(module, query.value(),
                             "_query" + std::to_string(query.index()), {},
                             generatedOS)))
@@ -341,16 +358,16 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
     generatedOS << ") const {\n    using Mask = typename Columns::Mask;\n"
                    "    const auto all = ~Mask{};\n    Mask matches = all;\n";
     for (unsigned root : roots) {
-      analysis.emit(root, generatedOS, symbol, body.getNumArguments());
-      generatedOS << "    matches &= " << analysis.reference(root)
+      emitter.emit(root, generatedOS, symbol, body.getNumArguments());
+      generatedOS << "    matches &= " << emitter.reference(root)
                   << ";\n    if (matches.none()) return matches;\n";
     }
     generatedOS << "    return matches;\n  }\n};\n";
     generatedOS
         << "\nstruct predicate_" << symbol << " : columns_" << symbol
         << "_residual {\n  static constexpr std::uint64_t indexed_fields = "
-        << analysis.indexedFields() << ";\n";
-    analysis.emitIndexedFields(generatedOS);
+        << emitter.indexedFields() << ";\n";
+    emitter.emitIndexedFields(generatedOS);
     generatedOS << "  template<class Columns, class... Inputs>\n"
            "  typename Columns::Mask candidates(const Columns &current, "
            "Inputs... inputs) const {\n    return candidates_"
