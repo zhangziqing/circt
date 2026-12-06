@@ -3,6 +3,11 @@
 // RUN: firtool --emit-cpp --cpp-storage-layout %t/layout/grouped.fir -o %t/layout.hpp
 // RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%t %t/check.cpp -o %t/check
 // RUN: %t/check
+// RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%INC% %t/bits.cpp -o %t/bits-check
+// RUN: %t/bits-check
+// RUN: firtool --emit-cpp --cpp-predicate %t/wide-predicate.fir -o %t/wide-predicate.hpp
+// RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%t %t/wide-predicate.cpp -o %t/wide-predicate-check
+// RUN: %t/wide-predicate-check
 
 //--- check.cpp
 #include "layout.hpp"
@@ -31,4 +36,69 @@ int main() {
   assert(static_cast<bool>(entry.f_vmask == bits.slice<127, 0>()));
   entry.f_pair.f_a = 5;
   assert((Layout::pack(entry).slice<148, 146>().to_uint64() == 5));
+}
+
+//--- bits.cpp
+#include "circt/Target/CppRuntime/Bits.h"
+#include <cassert>
+using intention::Bits;
+int main() {
+  const auto all = ~Bits<128>{0};
+  const auto carry = all + Bits<128>{1};
+  assert(carry.word(0) == 0 && carry.word(1) == 0 && carry.word(2) == 1);
+  const Bits<128> truncated = carry;
+  assert(!static_cast<bool>(truncated));
+  const auto negative = Bits<7, true>{0x7f};
+  const Bits<1434, true> extended = negative;
+  assert(static_cast<bool>(extended.all()));
+  assert(static_cast<bool>(extended < Bits<1, true>{0}));
+  assert(static_cast<bool>((extended * extended) == Bits<2868, true>{1}));
+  const auto mask = Bits<128>::from_words(0x8000000000000001ULL, 0xfedcba9876543210ULL);
+  assert((mask.slice<127, 64>().to_uint64() == 0x8000000000000001ULL));
+  assert((mask.slice<63, 0>().to_uint64() == 0xfedcba9876543210ULL));
+  const auto joined = mask.concat(Bits<7>{0x5a});
+  assert((joined.slice<134, 7>().raw() == mask.raw()));
+  assert((joined.slice<6, 0>().to_uint64() == 0x5a));
+  assert(!static_cast<bool>(mask.shift_left(Bits<8>{128})));
+  assert(!static_cast<bool>(mask >> Bits<8>{129}));
+  assert(static_cast<bool>((extended >> Bits<16>{2000}).all()));
+  assert(static_cast<bool>(intention::mux(Bits<1>{1}, mask, Bits<128>{0}) == mask));
+  Bits<1434> value{1};
+  value <<= Bits<16>{1300};
+  assert(value.word(20) == (std::uint64_t{1} << 20));
+  value >>= Bits<16>{1300};
+  assert(static_cast<bool>(value == Bits<1434>{1}));
+}
+
+//--- wide-predicate.fir
+FIRRTL version 3.3.0
+circuit WidePredicate :
+  module WidePredicate :
+    input entry : UInt<2>[206]
+    input key : UInt<2>
+    output result : UInt<1>
+    connect result, eq(entry[205], key)
+
+//--- wide-predicate.cpp
+#include "wide-predicate.hpp"
+#include <bitset>
+#include <cassert>
+struct Columns {
+  using Mask = std::bitset<72>;
+  auto read(std::size_t) const { return intention::Bits<412>{0}; }
+  template<std::size_t Field> std::uint64_t field(std::size_t) const {
+    static_assert(Field == 205); return 2;
+  }
+  template<std::size_t Field> Mask equal(std::uint64_t key) const {
+    static_assert(Field == 205); return key == 2 ? ~Mask{} : Mask{};
+  }
+};
+int main() {
+  static_assert(predicate_WidePredicate::indexed(205));
+  static_assert(!predicate_WidePredicate::indexed(64));
+  auto predicate = predicate_WidePredicate{};
+  Columns columns;
+  assert(predicate.candidates(columns, 2).all());
+  assert(predicate.candidates(columns, 1).none());
+  assert(predicate(columns, 0, 2) == 1);
 }
