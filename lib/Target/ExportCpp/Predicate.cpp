@@ -1,4 +1,4 @@
-//===- CppPredicate.cpp - Bitmap predicate decomposition ------------------===//
+//===- Predicate.cpp - Bitmap predicate decomposition ------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,6 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Emitter.h"
+#include "Entry.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
@@ -18,14 +20,18 @@
 
 using namespace circt;
 using namespace mlir;
+using namespace circt::ExportCpp;
 
 namespace {
 // Only complete, representable conjunctive factors may be discharged. In
 // particular, an Entry bit inside a mixed OR is not a necessary condition.
 class PredicateAnalysis {
 public:
-  PredicateAnalysis(Value entry, llvm::ArrayRef<unsigned> bits) : entry(entry) {
-    eligibleBits.insert(bits.begin(), bits.end());
+  PredicateAnalysis(Value entry, const EntrySchema &schema)
+      : entry(entry), schema(schema) {
+    for (const auto &field : schema.fields)
+      if (field.width == 1)
+        eligibleBits.insert(field.offset);
   }
   bool dependsOnEntry(Value value) {
     if (value == entry)
@@ -85,15 +91,12 @@ public:
       for (Value operand : op->getOperands())
         collect(operand);
   }
-  std::string expression(Value value, llvm::ArrayRef<unsigned> columns) {
+  std::string expression(Value value) {
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
-      unsigned offset = 0;
-      for (auto column : llvm::enumerate(columns)) {
-        if (offset == *bit)
-          return "current.template column<" + std::to_string(column.index()) +
+      for (auto field : llvm::enumerate(schema.fields))
+        if (field.value().offset == *bit)
+          return "current.template column<" + std::to_string(field.index()) +
                  ">()";
-        offset += column.value();
-      }
       llvm_unreachable("eligible bit must identify a one-bit column");
     }
     auto *op = value.getDefiningOp();
@@ -110,7 +113,7 @@ public:
     }
     llvm::SmallVector<std::string> operands;
     for (Value operand : op->getOperands())
-      operands.push_back(expression(operand, columns));
+      operands.push_back(expression(operand));
     auto name = op->getName().getStringRef();
     if (name == "comb.mux")
       return "((" + operands[0] + " & " + operands[1] + ") | (~" + operands[0] +
@@ -129,13 +132,14 @@ public:
 
 private:
   Value entry;
+  const EntrySchema &schema;
   std::set<unsigned> eligibleBits;
   llvm::DenseMap<Value, bool> dependencies;
 };
 
 LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
                          ArrayRef<Value> assumptions, llvm::raw_ostream &os,
-                         ArrayRef<unsigned> columnWidths = {}) {
+                         const EntrySchema *entry = nullptr) {
   IRMapping mapping;
   OwningOpRef<ModuleOp> copy(cast<ModuleOp>(original->clone(mapping)));
   auto module = *copy->getOps<hw::HWModuleOp>().begin();
@@ -156,45 +160,42 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
   pm.addPass(createCSEPass());
   if (failed(pm.run(*copy)))
     return failure();
-  if (failed(ExportCpp::exportCpp(*copy, os)))
+  if (failed(emitFunction(*copy, os)))
     return failure();
-  return columnWidths.empty()
-             ? success()
-             : ExportCpp::exportCppColumns(*copy, os, columnWidths);
+  return entry ? emitFunction(*copy, os, entry) : success();
 }
 } // namespace
 
-LogicalResult
-ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
-                              llvm::ArrayRef<unsigned> columnWidths,
-                              bool disableFilter) {
+LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
+                                            llvm::raw_ostream &os,
+                                            bool disableFilter) {
+  auto entry = getCppEntry(module);
+  if (failed(entry))
+    return failure();
+  if (entry->fields.empty())
+    return module.emitError(
+        "C++ predicate contract requires a typed Entry input");
   // Validate the complete function, including logic removed by factorization.
   std::string original;
   llvm::raw_string_ostream originalOS(original);
-  if (failed(exportCpp(module, originalOS)))
+  if (failed(emitFunction(module, originalOS)))
     return failure();
-  if (failed(exportCppColumns(module, originalOS, columnWidths)))
+  if (failed(emitFunction(module, originalOS, &*entry)))
     return failure();
   auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
   auto &body = hwModule.getBody().front();
-  if (body.getNumArguments() == 0 || columnWidths.empty())
+  if (body.getNumArguments() == 0)
     return hwModule.emitError("C++ predicate requires a typed Entry input");
   auto result = body.getTerminator()->getOperand(0);
   if (!result.getType().isInteger(1))
     return hwModule.emitError("predicate result must be one bit");
-  llvm::SmallVector<unsigned> fieldBits;
-  unsigned offset = 0;
-  for (unsigned width : columnWidths) {
-    if (width == 1)
-      fieldBits.push_back(offset);
-    offset += width;
-  }
-  if (offset != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+  if (entry->width !=
+      cast<IntegerType>(body.getArgument(0).getType()).getWidth())
     return hwModule.emitError(
         "predicate Entry type does not match its packed port");
   std::string generated = originalOS.str();
   llvm::raw_string_ostream generatedOS(generated);
-  PredicateAnalysis analysis(body.getArgument(0), fieldBits);
+  PredicateAnalysis analysis(body.getArgument(0), *entry);
   // Avoid reserved C++ identifiers when helper suffixes follow an underscore.
   if (!disableFilter && !hwModule.getName().endswith("_"))
     analysis.collect(result);
@@ -202,9 +203,9 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
   if (!analysis.factors.empty()) {
     std::string filter = "all";
     for (Value factor : analysis.factors)
-      filter += " & " + analysis.expression(factor, columnWidths);
+      filter += " & " + analysis.expression(factor);
     if (failed(emitScalar(module, result, "_residual", analysis.factors,
-                          generatedOS, columnWidths)))
+                          generatedOS, &*entry)))
       return failure();
     for (auto query : llvm::enumerate(analysis.queries))
       if (failed(emitScalar(module, query.value(),
@@ -214,13 +215,25 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
     generatedOS << "\nstruct candidates_" << symbol
                 << " {\n  template<class Columns>\n  typename Columns::Mask "
                    "operator()([[maybe_unused]] const Columns &current";
-    for (unsigned i = 1; i < body.getNumArguments(); ++i)
-      generatedOS << ", [[maybe_unused]] std::uint64_t input" << i;
+    for (unsigned i = 1; i < body.getNumArguments(); ++i) {
+      unsigned width =
+          cast<IntegerType>(body.getArgument(i).getType()).getWidth();
+      generatedOS << ", [[maybe_unused]] ";
+      if (width <= 64)
+        generatedOS << "std::uint64_t";
+      else
+        generatedOS << "intention::Bits<" << width << ">";
+      generatedOS << " input" << i;
+    }
     generatedOS << ") const {\n    using Mask = typename Columns::Mask;\n"
                    "    [[maybe_unused]] const auto all = ~Mask{};\n";
     for (unsigned i = 0; i < analysis.queries.size(); ++i) {
       generatedOS << "    const Mask query" << i << " = " << symbol << "_query"
-                  << i << "(0";
+                  << i << "(";
+      if (entry->width <= 64)
+        generatedOS << "0";
+      else
+        generatedOS << "intention::Bits<" << entry->width << ">{0}";
       for (unsigned j = 1; j < body.getNumArguments(); ++j)
         generatedOS << ", input" << j;
       generatedOS << ") != 0 ? all : Mask{};\n";

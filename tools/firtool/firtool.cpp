@@ -202,6 +202,10 @@ static cl::opt<bool>
     cppPredicate("cpp-predicate",
                  cl::desc("Generate a C++ predicate contract from Entry IR"),
                  cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool> cppStorageLayout(
+    "cpp-storage-layout",
+    cl::desc("Generate one shared layout from Storage context IR"),
+    cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool>
     cppDisableFilter("cpp-disable-filter",
                      cl::desc("Keep the C++ predicate on the full scan path"),
@@ -370,6 +374,13 @@ static LogicalResult processBuffer(
   if (!module)
     return failure();
 
+  if (cppStorageLayout) {
+    if (outputFormat != OutputCpp || cppPredicate || cppDisableFilter)
+      return module->emitError(
+          "C++ storage layout requires --emit-cpp without predicate options");
+    return ExportCpp::exportCppLayout(*module, (*outputFile)->os());
+  }
+
   if (outputFormat == OutputCpp && failed(ExportCpp::prepareCppEntry(*module)))
     return failure();
 
@@ -489,24 +500,13 @@ static LogicalResult processBuffer(
 
   if (outputFormat == OutputCpp) {
     auto outputTimer = ts.nest("Emit C++");
-    SmallVector<unsigned> fieldWidths;
-    if (failed(ExportCpp::getCppEntryWidths(*module, fieldWidths)))
-      return failure();
     if (cppPredicate) {
-      if (fieldWidths.empty()) {
-        llvm::errs() << "C++ predicate contract requires a typed Entry input\n";
-        return failure();
-      }
       if (failed(ExportCpp::exportCppPredicate(*module, (*outputFile)->os(),
-                                               fieldWidths, cppDisableFilter)))
+                                               cppDisableFilter)))
         return failure();
     } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {
       return failure();
     }
-    if (!cppPredicate && !fieldWidths.empty() &&
-        failed(ExportCpp::exportCppColumns(*module, (*outputFile)->os(),
-                                           fieldWidths)))
-      return failure();
   }
 
   if (outputFormat == OutputIRFir || outputFormat == OutputIRHW ||
