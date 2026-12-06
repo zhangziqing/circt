@@ -1,4 +1,5 @@
-//===- Entry.cpp - Logical Entry schema and packed input lowering ----------===//
+//===- Entry.cpp - Logical Entry schema and packed input lowering
+//----------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -26,8 +27,10 @@ LogicalResult collectFields(firrtl::FIRRTLBaseType type, std::string path,
       auto field = bundle.getElement(i);
       auto child = indices;
       child.push_back(i);
-      if (field.isFlip || failed(collectFields(field.type,
-              path + "." + field.name.getValue().str(), std::move(child), schema)))
+      if (field.isFlip ||
+          failed(collectFields(field.type,
+                               path + "." + field.name.getValue().str(),
+                               std::move(child), schema)))
         return failure();
     }
     return success(!bundle.getElements().empty());
@@ -37,7 +40,8 @@ LogicalResult collectFields(firrtl::FIRRTLBaseType type, std::string path,
       auto child = indices;
       child.push_back(i);
       if (failed(collectFields(vector.getElementType(),
-              path + "[" + std::to_string(i) + "]", std::move(child), schema)))
+                               path + "[" + std::to_string(i) + "]",
+                               std::move(child), schema)))
         return failure();
     }
     return success(vector.getNumElements() != 0);
@@ -47,8 +51,8 @@ LogicalResult collectFields(firrtl::FIRRTLBaseType type, std::string path,
   auto width = type.getBitWidthOrSentinel();
   if (width < 1)
     return failure();
-  schema.fields.push_back({std::move(path), type, schema.width,
-                           unsigned(width), std::move(indices)});
+  schema.fields.push_back({std::move(path), type, schema.width, unsigned(width),
+                           std::move(indices)});
   schema.width += width;
   return success();
 }
@@ -60,22 +64,20 @@ Value unpackEntry(OpBuilder &builder, Location loc, Type type, Value packed,
   if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
     SmallVector<Value> fields(bundle.getNumElements());
     for (unsigned i = bundle.getNumElements(); i-- > 0;)
-      fields[i] =
-          unpackEntry(builder, loc, bundle.getElement(i).type, packed, schema,
-                      nextField);
+      fields[i] = unpackEntry(builder, loc, bundle.getElement(i).type, packed,
+                              schema, nextField);
     return builder.create<firrtl::BundleCreateOp>(loc, bundle, fields);
   }
   if (auto vector = dyn_cast<firrtl::FVectorType>(type)) {
     SmallVector<Value> elements;
     for (unsigned i = 0; i < vector.getNumElements(); ++i)
-      elements.push_back(
-          unpackEntry(builder, loc, vector.getElementType(), packed, schema,
-                      nextField));
+      elements.push_back(unpackEntry(builder, loc, vector.getElementType(),
+                                     packed, schema, nextField));
     return builder.create<firrtl::VectorCreateOp>(loc, vector, elements);
   }
   const auto &field = schema.fields[nextField++];
-  Value bits = builder.create<firrtl::BitsPrimOp>(loc, packed,
-                         field.offset + field.width - 1, field.offset);
+  Value bits = builder.create<firrtl::BitsPrimOp>(
+      loc, packed, field.offset + field.width - 1, field.offset);
   if (isa<firrtl::SIntType>(type))
     bits = builder.create<firrtl::AsSIntPrimOp>(loc, bits);
   return bits;
@@ -91,12 +93,12 @@ FailureOr<EntrySchema> EntrySchema::get(Type type) {
 }
 
 llvm::SmallVector<EntrySlice> EntrySchema::slices(unsigned offset,
-                                                unsigned width) const {
+                                                  unsigned width) const {
   llvm::SmallVector<EntrySlice> result;
   for (auto field : llvm::enumerate(fields)) {
     unsigned low = std::max(offset, field.value().offset);
-    unsigned high = std::min(offset + width,
-                             field.value().offset + field.value().width);
+    unsigned high =
+        std::min(offset + width, field.value().offset + field.value().width);
     if (low < high)
       result.push_back({unsigned(field.index()), low - field.value().offset,
                         high - low, low - offset});
@@ -106,9 +108,11 @@ llvm::SmallVector<EntrySlice> EntrySchema::slices(unsigned offset,
 
 FailureOr<EntrySchema> ExportCpp::getCppEntry(ModuleOp module) {
   auto type = module->getAttrOfType<TypeAttr>("cpp.entry_type");
-  if (!type) return EntrySchema{};
+  if (!type)
+    return EntrySchema{};
   auto schema = EntrySchema::get(type.getValue());
-  if (failed(schema)) return module.emitError("invalid preserved C++ Entry type");
+  if (failed(schema))
+    return module.emitError("invalid preserved C++ Entry type");
   return schema;
 }
 
@@ -152,8 +156,8 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
   for (auto &use : entry.getUses())
     uses.push_back(&use);
   unsigned nextField = 0;
-  auto unpack =
-      unpackEntry(builder, function.getLoc(), original, entry, *schema, nextField);
+  auto unpack = unpackEntry(builder, function.getLoc(), original, entry,
+                            *schema, nextField);
   for (auto *use : uses)
     use->set(unpack);
   return success();

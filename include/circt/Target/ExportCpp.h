@@ -22,7 +22,8 @@ namespace ExportCpp {
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
 /// Emit the shared layout and state for a Storage context.
-mlir::LogicalResult exportCppLayout(mlir::ModuleOp module, llvm::raw_ostream &os);
+mlir::LogicalResult exportCppLayout(mlir::ModuleOp module,
+                                    llvm::raw_ostream &os);
 
 /// Preserve the Entry type in IR and introduce its packed compatibility port
 /// before standard FIRRTL lowering. No external layout description is needed.
@@ -31,8 +32,8 @@ mlir::LogicalResult prepareCppEntry(mlir::ModuleOp module);
 /// Emit a predicate callable. Candidate filtering and full-scan fallback are
 /// selected by generated C++, not by a metadata protocol with the frontend.
 mlir::LogicalResult exportCppPredicate(mlir::ModuleOp module,
-                                      llvm::raw_ostream &os,
-                                      bool disableFilter = false);
+                                       llvm::raw_ostream &os,
+                                       bool disableFilter = false);
 
 } // namespace ExportCpp
 } // namespace circt

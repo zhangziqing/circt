@@ -21,11 +21,15 @@ int64_t cost(const Group &group, const ExportCpp::StorageAnalysis &analysis) {
     accesses += access.computes.size();
   }
   unsigned words = (width + 63) / 64;
-  int64_t result = (reads.size() * loadCost + writes.size() * storeCost) * words;
+  int64_t result =
+      (reads.size() * loadCost + writes.size() * storeCost) * words;
   if (group.size() > 1) {
     result += accesses * extractCost;
     for (unsigned write : writes)
-      if (llvm::any_of(group, [&](unsigned i) { return !analysis.accesses[i].writes.count(write); })) result += rmwCost * words;
+      if (llvm::any_of(group, [&](unsigned i) {
+            return !analysis.accesses[i].writes.count(write);
+          }))
+        result += rmwCost * words;
   }
   // Copying current/next includes the physical scalar's allocated bytes.
   result += width <= 8 ? 1 : width <= 16 ? 2 : width <= 32 ? 4 : words * 8;
@@ -35,25 +39,36 @@ int64_t cost(const Group &group, const ExportCpp::StorageAnalysis &analysis) {
 
 LayoutPlan ExportCpp::planStorageLayout(const StorageAnalysis &analysis) {
   llvm::SmallVector<Group> groups;
-  for (unsigned i = 0; i < analysis.entry.fields.size(); ++i) groups.push_back({i});
+  for (unsigned i = 0; i < analysis.entry.fields.size(); ++i)
+    groups.push_back({i});
   for (;;) {
     int64_t gain = 0;
     unsigned selected = 0;
     for (unsigned i = 0; i + 1 < groups.size(); ++i) {
-      Group merged = groups[i]; merged.append(groups[i + 1]);
+      Group merged = groups[i];
+      merged.append(groups[i + 1]);
       unsigned width = 0;
       bool eligible = true;
       for (unsigned f : merged) {
-        const auto &field = analysis.entry.fields[f]; width += field.width;
+        const auto &field = analysis.entry.fields[f];
+        width += field.width;
         const auto &access = analysis.accesses[f];
-        eligible &= field.width != 1 && !access.uncertain && (!access.reads.empty() || !access.writes.empty());
+        eligible &= field.width != 1 && !access.uncertain &&
+                    (!access.reads.empty() || !access.writes.empty());
       }
-      if (!eligible || width > 128) continue;
-      auto improvement = cost(groups[i], analysis) + cost(groups[i + 1], analysis) - cost(merged, analysis);
-      if (improvement > gain) { gain = improvement; selected = i; }
+      if (!eligible || width > 128)
+        continue;
+      auto improvement = cost(groups[i], analysis) +
+                         cost(groups[i + 1], analysis) - cost(merged, analysis);
+      if (improvement > gain) {
+        gain = improvement;
+        selected = i;
+      }
     }
-    if (!gain) break;
-    groups[selected].append(groups[selected + 1]); groups.erase(groups.begin() + selected + 1);
+    if (!gain)
+      break;
+    groups[selected].append(groups[selected + 1]);
+    groups.erase(groups.begin() + selected + 1);
   }
   LayoutPlan plan;
   plan.groupOf.resize(analysis.entry.fields.size());
@@ -65,7 +80,8 @@ LayoutPlan ExportCpp::planStorageLayout(const StorageAnalysis &analysis) {
       plan.shifts[field] = width;
       width += analysis.entry.fields[field].width;
     }
-    plan.groups.push_back({group.value(), width, cost(group.value(), analysis)});
+    plan.groups.push_back(
+        {group.value(), width, cost(group.value(), analysis)});
   }
   return plan;
 }

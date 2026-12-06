@@ -166,14 +166,15 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
 }
 } // namespace
 
-LogicalResult
-ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
-                              bool disableFilter) {
+LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
+                                            llvm::raw_ostream &os,
+                                            bool disableFilter) {
   auto entry = getCppEntry(module);
   if (failed(entry))
     return failure();
   if (entry->fields.empty())
-    return module.emitError("C++ predicate contract requires a typed Entry input");
+    return module.emitError(
+        "C++ predicate contract requires a typed Entry input");
   // Validate the complete function, including logic removed by factorization.
   std::string original;
   llvm::raw_string_ostream originalOS(original);
@@ -188,7 +189,8 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
   auto result = body.getTerminator()->getOperand(0);
   if (!result.getType().isInteger(1))
     return hwModule.emitError("predicate result must be one bit");
-  if (entry->width != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+  if (entry->width !=
+      cast<IntegerType>(body.getArgument(0).getType()).getWidth())
     return hwModule.emitError(
         "predicate Entry type does not match its packed port");
   std::string generated = originalOS.str();
@@ -214,7 +216,8 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
                 << " {\n  template<class Columns>\n  typename Columns::Mask "
                    "operator()([[maybe_unused]] const Columns &current";
     for (unsigned i = 1; i < body.getNumArguments(); ++i) {
-      unsigned width = cast<IntegerType>(body.getArgument(i).getType()).getWidth();
+      unsigned width =
+          cast<IntegerType>(body.getArgument(i).getType()).getWidth();
       generatedOS << ", [[maybe_unused]] ";
       if (width <= 64)
         generatedOS << "std::uint64_t";

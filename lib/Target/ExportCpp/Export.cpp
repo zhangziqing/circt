@@ -24,23 +24,100 @@ bool isMetadataOperation(Operation &op) {
 }
 
 bool isCXXKeyword(StringRef name) {
-  static const char *keywords[] = {
-      "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand",
-      "bitor", "bool", "break", "case", "catch", "char", "char16_t",
-      "char32_t", "class", "compl", "concept", "const", "consteval",
-      "constexpr", "constinit", "const_cast", "continue", "co_await",
-      "co_return", "co_yield", "decltype", "default", "delete", "do",
-      "double", "dynamic_cast", "else", "enum", "explicit", "export",
-      "extern", "false", "float", "for", "friend", "goto", "if",
-      "import", "inline", "int", "long", "module", "mutable",
-      "namespace", "new", "noexcept", "not", "not_eq", "nullptr",
-      "operator", "or", "or_eq", "private", "protected", "public",
-      "register", "reinterpret_cast", "requires", "return", "short",
-      "signed", "sizeof", "static", "static_assert", "static_cast",
-      "struct", "switch", "synchronized", "template", "this",
-      "thread_local", "throw", "true", "try", "typedef", "typeid",
-      "typename", "union", "unsigned", "using", "virtual", "void",
-      "volatile", "wchar_t", "while", "xor", "xor_eq"};
+  static const char *keywords[] = {"alignas",
+                                   "alignof",
+                                   "and",
+                                   "and_eq",
+                                   "asm",
+                                   "auto",
+                                   "bitand",
+                                   "bitor",
+                                   "bool",
+                                   "break",
+                                   "case",
+                                   "catch",
+                                   "char",
+                                   "char16_t",
+                                   "char32_t",
+                                   "class",
+                                   "compl",
+                                   "concept",
+                                   "const",
+                                   "consteval",
+                                   "constexpr",
+                                   "constinit",
+                                   "const_cast",
+                                   "continue",
+                                   "co_await",
+                                   "co_return",
+                                   "co_yield",
+                                   "decltype",
+                                   "default",
+                                   "delete",
+                                   "do",
+                                   "double",
+                                   "dynamic_cast",
+                                   "else",
+                                   "enum",
+                                   "explicit",
+                                   "export",
+                                   "extern",
+                                   "false",
+                                   "float",
+                                   "for",
+                                   "friend",
+                                   "goto",
+                                   "if",
+                                   "import",
+                                   "inline",
+                                   "int",
+                                   "long",
+                                   "module",
+                                   "mutable",
+                                   "namespace",
+                                   "new",
+                                   "noexcept",
+                                   "not",
+                                   "not_eq",
+                                   "nullptr",
+                                   "operator",
+                                   "or",
+                                   "or_eq",
+                                   "private",
+                                   "protected",
+                                   "public",
+                                   "register",
+                                   "reinterpret_cast",
+                                   "requires",
+                                   "return",
+                                   "short",
+                                   "signed",
+                                   "sizeof",
+                                   "static",
+                                   "static_assert",
+                                   "static_cast",
+                                   "struct",
+                                   "switch",
+                                   "synchronized",
+                                   "template",
+                                   "this",
+                                   "thread_local",
+                                   "throw",
+                                   "true",
+                                   "try",
+                                   "typedef",
+                                   "typeid",
+                                   "typename",
+                                   "union",
+                                   "unsigned",
+                                   "using",
+                                   "virtual",
+                                   "void",
+                                   "volatile",
+                                   "wchar_t",
+                                   "while",
+                                   "xor",
+                                   "xor_eq"};
   for (const char *keyword : keywords)
     if (name == keyword)
       return true;
@@ -53,7 +130,9 @@ bool isCppIdentifier(StringRef name) {
   auto isStart = [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
   };
-  auto isContinue = [&](char c) { return isStart(c) || isDigit(c) || c == '_'; };
+  auto isContinue = [&](char c) {
+    return isStart(c) || isDigit(c) || c == '_';
+  };
   return isStart(name.front()) && llvm::all_of(name.drop_front(), isContinue) &&
          !isCXXKeyword(name) && name != "std" && name != "main";
 }
@@ -81,31 +160,40 @@ LogicalResult ExportCpp::emitFunction(ModuleOp module, raw_ostream &os,
 
   auto function = modules.front();
   if (!isCppIdentifier(function.getName()))
-    return function.emitError("top module name is not a supported C++ identifier: '") << function.getName() << "'";
+    return function.emitError(
+               "top module name is not a supported C++ identifier: '")
+           << function.getName() << "'";
   if (entry) {
     auto &body = function.getBody().front();
     if (entry->fields.empty() || !body.getNumArguments() ||
-        entry->width != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
-      return module.emitError("column emission requires a complete Entry layout");
+        entry->width !=
+            cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+      return module.emitError(
+          "column emission requires a complete Entry layout");
   }
   return emitFunction(function, os, entry);
 }
 
 LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
   auto entry = getCppEntry(module);
-  if (failed(entry)) return failure();
+  if (failed(entry))
+    return failure();
   std::string generatedCode;
   raw_string_ostream generatedOS(generatedCode);
-  if (failed(emitFunction(module, generatedOS))) return failure();
-  if (!entry->fields.empty() && failed(emitFunction(module, generatedOS, &*entry)))
+  if (failed(emitFunction(module, generatedOS)))
+    return failure();
+  if (!entry->fields.empty() &&
+      failed(emitFunction(module, generatedOS, &*entry)))
     return failure();
   os << generatedOS.str();
   return success();
 }
 
-LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os) {
+LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
+                                         llvm::raw_ostream &os) {
   auto analysis = analyzeStorage(module);
-  if (failed(analysis)) return failure();
+  if (failed(analysis))
+    return failure();
   return emitStorage(analysis->entry, analysis->name,
                      planStorageLayout(*analysis), os);
 }

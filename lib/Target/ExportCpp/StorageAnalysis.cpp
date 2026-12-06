@@ -9,78 +9,101 @@ using namespace mlir;
 namespace {
 using Range = std::pair<unsigned, unsigned>;
 std::optional<Range> selection(Value value, Value root) {
-  if (value == root) return Range{0, *firrtl::getBitWidth(cast<firrtl::FIRRTLBaseType>(root.getType()))};
+  if (value == root)
+    return Range{
+        0, *firrtl::getBitWidth(cast<firrtl::FIRRTLBaseType>(root.getType()))};
   auto *op = value.getDefiningOp();
-  if (!op) return std::nullopt;
+  if (!op)
+    return std::nullopt;
   if (auto sub = dyn_cast<firrtl::SubfieldOp>(op)) {
     auto parent = selection(op->getOperand(0), root);
-    if (!parent) return std::nullopt;
+    if (!parent)
+      return std::nullopt;
     auto bundle = cast<firrtl::BundleType>(op->getOperand(0).getType());
     unsigned offset = parent->first;
     for (unsigned i = bundle.getNumElements(); i-- > sub.getFieldIndex() + 1;)
       offset += *firrtl::getBitWidth(bundle.getElement(i).type);
-    return Range{offset, *firrtl::getBitWidth(cast<firrtl::FIRRTLBaseType>(value.getType()))};
+    return Range{offset, *firrtl::getBitWidth(
+                             cast<firrtl::FIRRTLBaseType>(value.getType()))};
   }
   if (auto sub = dyn_cast<firrtl::SubindexOp>(op)) {
     auto parent = selection(op->getOperand(0), root);
-    if (!parent) return std::nullopt;
-    auto width = *firrtl::getBitWidth(cast<firrtl::FIRRTLBaseType>(value.getType()));
+    if (!parent)
+      return std::nullopt;
+    auto width =
+        *firrtl::getBitWidth(cast<firrtl::FIRRTLBaseType>(value.getType()));
     return Range{parent->first + sub.getIndex() * width, width};
   }
   auto name = op->getName().getStringRef();
-  if (name == "firrtl.node" || name == "firrtl.asUInt" || name == "firrtl.asSInt")
+  if (name == "firrtl.node" || name == "firrtl.asUInt" ||
+      name == "firrtl.asSInt")
     return selection(op->getOperand(0), root);
   if (auto bits = dyn_cast<firrtl::BitsPrimOp>(op)) {
     auto parent = selection(op->getOperand(0), root);
-    if (parent) return Range{parent->first + bits.getLo(), bits.getHi() - bits.getLo() + 1};
+    if (parent)
+      return Range{parent->first + bits.getLo(),
+                   bits.getHi() - bits.getLo() + 1};
   }
   return std::nullopt;
 }
 Value aggregateRoot(Value value) {
   while (auto *op = value.getDefiningOp()) {
-    if (!isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op)) break;
+    if (!isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op))
+      break;
     value = op->getOperand(0);
   }
   return value;
 }
 } // namespace
 
-FailureOr<ExportCpp::StorageAnalysis> ExportCpp::analyzeStorage(ModuleOp module) {
+FailureOr<ExportCpp::StorageAnalysis>
+ExportCpp::analyzeStorage(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
   if (!llvm::hasSingleElement(circuits)) {
-    module.emitError("C++ layout requires one Storage context circuit"); return failure();
+    module.emitError("C++ layout requires one Storage context circuit");
+    return failure();
   }
   auto circuit = *circuits.begin();
   auto modules = circuit.getOps<firrtl::FModuleOp>();
   if (modules.empty() || (*modules.begin()).getNumPorts() == 0) {
-    module.emitError("C++ layout requires a typed Entry input"); return failure();
+    module.emitError("C++ layout requires a typed Entry input");
+    return failure();
   }
   StorageAnalysis analysis;
   auto first = *modules.begin();
-  auto schema = EntrySchema::get(first.getBodyBlock()->getArgument(0).getType());
+  auto schema =
+      EntrySchema::get(first.getBodyBlock()->getArgument(0).getType());
   analysis.name = first.getName().str();
   if (failed(schema)) {
-    first.emitError("C++ layout requires nonempty passive fields with known widths"); return failure();
+    first.emitError(
+        "C++ layout requires nonempty passive fields with known widths");
+    return failure();
   }
   analysis.entry = std::move(*schema);
   analysis.accesses.resize(analysis.entry.fields.size());
   unsigned site = 0;
   for (auto function : modules) {
-    if (!function.getNumPorts()) continue;
+    if (!function.getNumPorts())
+      continue;
     auto entry = function.getBodyBlock()->getArgument(0);
     if (entry.getType() != analysis.entry.type) {
-      function.emitError("Storage functions must share one Entry type"); return failure();
+      function.emitError("Storage functions must share one Entry type");
+      return failure();
     }
     unsigned bulk = site++;
     function.walk([&](Operation *op) {
       unsigned current = site++;
-      auto mark = [&](std::optional<Range> range, bool write, bool compute, unsigned at) {
-        if (!range) return;
+      auto mark = [&](std::optional<Range> range, bool write, bool compute,
+                      unsigned at) {
+        if (!range)
+          return;
         for (auto field : llvm::enumerate(analysis.entry.fields))
-          if (field.value().offset < range->first + range->second && range->first < field.value().offset + field.value().width) {
+          if (field.value().offset < range->first + range->second &&
+              range->first < field.value().offset + field.value().width) {
             auto &access = analysis.accesses[field.index()];
             (write ? access.writes : access.reads).insert(at);
-            if (compute) access.computes.insert(current);
+            if (compute)
+              access.computes.insert(current);
           }
       };
       if (auto connect = dyn_cast<firrtl::FConnectLike>(op)) {
@@ -88,10 +111,12 @@ FailureOr<ExportCpp::StorageAnalysis> ExportCpp::analyzeStorage(ModuleOp module)
         // StorageWrite_ modules encode a field-write operation, whose identity
         // default only describes preserved fields. Actual update callbacks keep
         // their complete ordered writeback, including identity fields.
-        if (function.getName().startswith("StorageWrite_") && source) return;
+        if (function.getName().startswith("StorageWrite_") && source)
+          return;
         mark(source, false, false, bulk);
         auto root = aggregateRoot(connect.getDest());
-        if (!function.getName().startswith("StorageRead_") && root != entry && root.getType() == analysis.entry.type &&
+        if (!function.getName().startswith("StorageRead_") && root != entry &&
+            root.getType() == analysis.entry.type &&
             !(function.getName().startswith("StorageWrite_") && source))
           mark(selection(connect.getDest(), root), true, false, bulk);
         return;
@@ -100,12 +125,18 @@ FailureOr<ExportCpp::StorageAnalysis> ExportCpp::analyzeStorage(ModuleOp module)
       if (name == "firrtl.subaccess") {
         auto range = selection(op->getOperand(0), entry);
         for (auto field : llvm::enumerate(analysis.entry.fields))
-          if (!range || (field.value().offset < range->first + range->second && range->first < field.value().offset + field.value().width)) analysis.accesses[field.index()].uncertain = true;
+          if (!range ||
+              (field.value().offset < range->first + range->second &&
+               range->first < field.value().offset + field.value().width))
+            analysis.accesses[field.index()].uncertain = true;
       }
-      if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) || name == "firrtl.node" ||
-          name == "firrtl.asUInt" || name == "firrtl.asSInt") return;
+      if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) ||
+          name == "firrtl.node" || name == "firrtl.asUInt" ||
+          name == "firrtl.asSInt")
+        return;
       bool copy = name == "firrtl.cat";
-      for (Value operand : op->getOperands()) mark(selection(operand, entry), false, !copy, copy ? bulk : current);
+      for (Value operand : op->getOperands())
+        mark(selection(operand, entry), false, !copy, copy ? bulk : current);
     });
   }
   return analysis;

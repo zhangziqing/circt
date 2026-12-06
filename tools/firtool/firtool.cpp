@@ -202,10 +202,10 @@ static cl::opt<bool>
     cppPredicate("cpp-predicate",
                  cl::desc("Generate a C++ predicate contract from Entry IR"),
                  cl::init(false), cl::cat(mainCategory));
-static cl::opt<bool>
-    cppStorageLayout("cpp-storage-layout",
-                     cl::desc("Generate one shared layout from Storage context IR"),
-                     cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool> cppStorageLayout(
+    "cpp-storage-layout",
+    cl::desc("Generate one shared layout from Storage context IR"),
+    cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool>
     cppDisableFilter("cpp-disable-filter",
                      cl::desc("Keep the C++ predicate on the full scan path"),
@@ -376,7 +376,8 @@ static LogicalResult processBuffer(
 
   if (cppStorageLayout) {
     if (outputFormat != OutputCpp || cppPredicate || cppDisableFilter)
-      return module->emitError("C++ storage layout requires --emit-cpp without predicate options");
+      return module->emitError(
+          "C++ storage layout requires --emit-cpp without predicate options");
     return ExportCpp::exportCppLayout(*module, (*outputFile)->os());
   }
 
