@@ -3,7 +3,6 @@
 #include "Entry.h"
 #include "StorageLayout.h"
 #include "llvm/ADT/StringExtras.h"
-#include <numeric>
 
 using namespace circt;
 using namespace mlir;
@@ -73,7 +72,7 @@ LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
   }
   array("groups", [&](unsigned i) { return layout.groupOf[i]; });
   array("shifts", [&](unsigned i) { return layout.shifts[i]; });
-  unsigned width = *firrtl::getBitWidth(entry.type), next = 0;
+  unsigned width = entry.width, next = 0;
   os << "  static constexpr unsigned width = " << width << ";\n";
   auto entryType = valueType(entry.type, os, next);
   os << "  using Entry = " << entryType << ";\n";

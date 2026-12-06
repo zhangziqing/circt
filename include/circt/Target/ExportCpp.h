@@ -31,8 +31,8 @@ mlir::LogicalResult prepareCppEntry(mlir::ModuleOp module);
 /// Emit a predicate callable. Candidate filtering and full-scan fallback are
 /// selected by generated C++, not by a metadata protocol with the frontend.
 mlir::LogicalResult exportCppPredicate(mlir::ModuleOp module,
-                                       llvm::raw_ostream &os,
-                                       bool disableFilter = false);
+                                      llvm::raw_ostream &os,
+                                      bool disableFilter = false);
 
 } // namespace ExportCpp
 } // namespace circt

@@ -30,12 +30,12 @@ namespace {
 // particular, an Entry bit inside a mixed OR is not a necessary condition.
 struct PredicatePlan {
   struct Node {
-    Value value;
+    StringRef operation;
     std::optional<unsigned> column, query;
     llvm::SmallVector<unsigned> inputs;
     unsigned cost = 0;
   };
-  Value entry;
+  unsigned entryWidth;
   llvm::SmallVector<Value> factors, queries;
   llvm::SmallVector<Node> nodes;
   llvm::SmallVector<unsigned> roots;
@@ -45,7 +45,7 @@ class PredicateAnalysis {
 public:
   PredicateAnalysis(Value entry, const EntrySchema &schema)
       : entry(entry), schema(schema) {
-    result.entry = entry;
+    result.entryWidth = cast<IntegerType>(entry.getType()).getWidth();
     for (const auto &field : schema.fields)
       if (field.width == 1) eligibleBits.insert(field.offset);
   }
@@ -148,7 +148,6 @@ public:
     if (auto found = scheduled.find(value); found != scheduled.end())
       return found->second;
     PredicatePlan::Node node;
-    node.value = value;
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
       for (auto column : llvm::enumerate(schema.fields)) {
         if (column.value().offset == *bit) {
@@ -165,6 +164,7 @@ public:
       node.inputs.push_back(schedule(equal->key));
       node.cost = 2;
     } else {
+      node.operation = value.getDefiningOp()->getName().getStringRef();
       for (Value operand : value.getDefiningOp()->getOperands()) {
         unsigned input = schedule(operand);
         node.inputs.push_back(input);
@@ -230,7 +230,7 @@ public:
     if (node.query) {
       os << "    const auto query" << *node.query << " = " << symbol << "_query"
          << *node.query << "(";
-      auto width = cast<IntegerType>(plan.entry.getType()).getWidth();
+      auto width = plan.entryWidth;
       if (width <= 64) os << "0";
       else os << "intention::Bits<" << width << ">{0}";
       for (unsigned i = 1; i < numInputs; ++i)
@@ -247,7 +247,7 @@ public:
            << *plan.nodes[node.inputs.front()].query << ");\n";
       return;
     }
-    auto name = node.value.getDefiningOp()->getName().getStringRef();
+    auto name = node.operation;
     if (name == "comb.mux") {
       auto condition = reference(node.inputs[0]);
       os << "((" << condition << " & " << reference(node.inputs[1]) << ") | (~"

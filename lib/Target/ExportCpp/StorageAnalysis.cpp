@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "StorageAnalysis.h"
+#include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "llvm/ADT/STLExtras.h"
+#include <functional>
 #include <optional>
 
 using namespace circt;

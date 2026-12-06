@@ -2,6 +2,7 @@
 #include "Emitter.h"
 #include "StorageAnalysis.h"
 #include "StorageLayout.h"
+#include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/StringExtras.h"
 

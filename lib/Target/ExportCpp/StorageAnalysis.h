@@ -2,8 +2,6 @@
 #ifndef CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
 #define CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
 #include "Entry.h"
-#include "circt/Dialect/FIRRTL/FIRRTLOps.h"
-#include "mlir/IR/BuiltinOps.h"
 #include <set>
 
 namespace circt::ExportCpp {
