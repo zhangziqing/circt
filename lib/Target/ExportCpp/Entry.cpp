@@ -158,11 +158,3 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
     use->set(unpack);
   return success();
 }
-
-LogicalResult ExportCpp::getCppEntryWidths(ModuleOp module,
-                                           SmallVectorImpl<unsigned> &widths) {
-  auto schema = getCppEntry(module);
-  if (failed(schema)) return failure();
-  for (const auto &field : schema->fields) widths.push_back(field.width);
-  return success();
-}

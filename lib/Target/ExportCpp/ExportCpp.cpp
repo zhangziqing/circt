@@ -39,9 +39,7 @@ bool isCXXKeyword(StringRef name) {
   return false;
 }
 
-} // namespace
-
-bool ExportCpp::isCppIdentifier(StringRef name) {
+bool isCppIdentifier(StringRef name) {
   if (name.empty() || name.front() == '_' || name.contains("__"))
     return false;
   auto isStart = [](char c) {
@@ -52,8 +50,10 @@ bool ExportCpp::isCppIdentifier(StringRef name) {
          !isCXXKeyword(name) && name != "std" && name != "main";
 }
 
+} // namespace
 
-LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
+LogicalResult ExportCpp::emitFunction(ModuleOp module, raw_ostream &os,
+                                      const EntrySchema *entry) {
   SmallVector<hw::HWModuleOp> modules;
   for (Operation &op : module.getBody()->getOperations()) {
     if (auto hwModule = dyn_cast<hw::HWModuleOp>(op)) {
@@ -71,36 +71,28 @@ LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
     return failure();
   }
 
+  auto function = modules.front();
+  if (!isCppIdentifier(function.getName()))
+    return function.emitError("top module name is not a supported C++ identifier: '") << function.getName() << "'";
+  if (entry) {
+    auto &body = function.getBody().front();
+    if (entry->fields.empty() || !body.getNumArguments() ||
+        entry->width != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+      return module.emitError("column emission requires a complete Entry layout");
+  }
+  return emitFunction(function, os, entry);
+}
+
+LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
+  auto entry = getCppEntry(module);
+  if (failed(entry)) return failure();
   std::string generatedCode;
   raw_string_ostream generatedOS(generatedCode);
-  if (!isCppIdentifier(modules.front().getName()))
-    return modules.front().emitError("top module name is not a supported C++ identifier: '") << modules.front().getName() << "'";
-  if (failed(emitFunction(modules.front(), generatedOS)))
+  if (failed(emitFunction(module, generatedOS))) return failure();
+  if (!entry->fields.empty() && failed(emitFunction(module, generatedOS, &*entry)))
     return failure();
   os << generatedOS.str();
   return success();
-}
-
-LogicalResult ExportCpp::exportCppColumns(ModuleOp module, raw_ostream &os,
-                                          ArrayRef<unsigned> fieldWidths) {
-  if (failed(exportCpp(module, llvm::nulls())))
-    return failure();
-  unsigned total = 0;
-  for (unsigned width : fieldWidths) {
-    if (width == 0)
-      return module.emitError("invalid C++ column width");
-    total += width;
-  }
-  auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
-  auto &body = hwModule.getBody().front();
-  if (fieldWidths.empty() || !body.getNumArguments() ||
-      total != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
-    return module.emitError("column emission requires a complete Entry layout");
-  auto entry = getCppEntry(module);
-  if (failed(entry)) return failure();
-  if (entry->width != total)
-    return module.emitError("column emission requires a complete Entry layout");
-  return emitFunction(hwModule, os, &*entry);
 }
 
 LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os) {

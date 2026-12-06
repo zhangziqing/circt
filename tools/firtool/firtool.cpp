@@ -499,24 +499,13 @@ static LogicalResult processBuffer(
 
   if (outputFormat == OutputCpp) {
     auto outputTimer = ts.nest("Emit C++");
-    SmallVector<unsigned> fieldWidths;
-    if (failed(ExportCpp::getCppEntryWidths(*module, fieldWidths)))
-      return failure();
     if (cppPredicate) {
-      if (fieldWidths.empty()) {
-        llvm::errs() << "C++ predicate contract requires a typed Entry input\n";
-        return failure();
-      }
       if (failed(ExportCpp::exportCppPredicate(*module, (*outputFile)->os(),
-                                               fieldWidths, cppDisableFilter)))
+                                               cppDisableFilter)))
         return failure();
     } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {
       return failure();
     }
-    if (!cppPredicate && !fieldWidths.empty() &&
-        failed(ExportCpp::exportCppColumns(*module, (*outputFile)->os(),
-                                           fieldWidths)))
-      return failure();
   }
 
   if (outputFormat == OutputIRFir || outputFormat == OutputIRHW ||

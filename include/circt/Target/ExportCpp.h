@@ -11,8 +11,6 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
-#include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace circt {
@@ -20,6 +18,7 @@ namespace ExportCpp {
 
 /// Emit a self-contained C++17 function for a single, pure HW module. Wide
 /// values use the shared Bits runtime; existing narrow signatures are retained.
+/// Preserved Entry inputs also receive a callable using logical field access.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
 /// Emit the shared layout and state for a Storage context.
@@ -28,20 +27,11 @@ mlir::LogicalResult exportCppLayout(mlir::ModuleOp module, llvm::raw_ostream &os
 /// Preserve the Entry type in IR and introduce its packed compatibility port
 /// before standard FIRRTL lowering. No external layout description is needed.
 mlir::LogicalResult prepareCppEntry(mlir::ModuleOp module);
-mlir::LogicalResult
-getCppEntryWidths(mlir::ModuleOp module,
-                  llvm::SmallVectorImpl<unsigned> &fieldWidths);
-
-/// Emit a callable that reads fields from columns.field<FieldID>(index).
-mlir::LogicalResult exportCppColumns(mlir::ModuleOp module,
-                                     llvm::raw_ostream &os,
-                                     llvm::ArrayRef<unsigned> fieldWidths);
 
 /// Emit a predicate callable. Candidate filtering and full-scan fallback are
 /// selected by generated C++, not by a metadata protocol with the frontend.
 mlir::LogicalResult exportCppPredicate(mlir::ModuleOp module,
                                        llvm::raw_ostream &os,
-                                       llvm::ArrayRef<unsigned> columnWidths,
                                        bool disableFilter = false);
 
 } // namespace ExportCpp

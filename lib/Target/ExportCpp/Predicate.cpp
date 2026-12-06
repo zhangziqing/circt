@@ -1,4 +1,4 @@
-//===- CppPredicate.cpp - Predicate graph scheduling ----------------------===//
+//===- Predicate.cpp - Predicate graph scheduling ----------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -9,6 +9,8 @@
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
+#include "Emitter.h"
+#include "Entry.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Pass/PassManager.h"
@@ -21,20 +23,17 @@
 
 using namespace circt;
 using namespace mlir;
+using namespace circt::ExportCpp;
 
 namespace {
 // Only complete, representable conjunctive factors may be discharged. In
 // particular, an Entry bit inside a mixed OR is not a necessary condition.
 class PredicateAnalysis {
 public:
-  PredicateAnalysis(Value entry, llvm::ArrayRef<unsigned> columns)
-      : entry(entry), columns(columns) {
-    unsigned offset = 0;
-    for (unsigned width : columns) {
-      if (width == 1)
-        eligibleBits.insert(offset);
-      offset += width;
-    }
+  PredicateAnalysis(Value entry, const EntrySchema &schema)
+      : entry(entry), schema(schema) {
+    for (const auto &field : schema.fields)
+      if (field.width == 1) eligibleBits.insert(field.offset);
   }
   bool dependsOnEntry(Value value) {
     if (value == entry)
@@ -72,16 +71,14 @@ public:
   std::optional<unsigned> entryColumn(Value value) {
     unsigned width = cast<IntegerType>(value.getType()).getWidth();
     if (width > 64) return std::nullopt; // Wide equality retains the Bits residual.
-    unsigned offset = 0;
-    for (auto column : llvm::enumerate(columns)) {
-      if (width == column.value()) {
+    for (auto column : llvm::enumerate(schema.fields)) {
+      if (width == column.value().width) {
         bool matches = true;
         for (unsigned bit = 0; bit < width; ++bit)
-          matches &= entryBit(value, bit) == offset + bit;
+          matches &= entryBit(value, bit) == column.value().offset + bit;
         if (matches)
           return column.index();
       }
-      offset += column.value();
     }
     return std::nullopt;
   }
@@ -139,15 +136,13 @@ public:
     Node node;
     node.value = value;
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
-      unsigned offset = 0;
-      for (auto column : llvm::enumerate(columns)) {
-        if (offset == *bit) {
+      for (auto column : llvm::enumerate(schema.fields)) {
+        if (column.value().offset == *bit) {
           node.column = column.index();
           node.cost = 1;
           break;
         }
-        offset += column.value();
-      }
+        }
     } else if (!dependsOnEntry(value)) {
       node.query = queries.size();
       queries.push_back(value);
@@ -249,7 +244,7 @@ private:
     unsigned cost = 0;
   };
   Value entry;
-  llvm::ArrayRef<unsigned> columns;
+  const EntrySchema &schema;
   std::set<unsigned> eligibleBits;
   llvm::DenseMap<Value, bool> dependencies;
   llvm::DenseMap<Value, unsigned> scheduled;
@@ -259,7 +254,7 @@ private:
 
 LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
                          ArrayRef<Value> assumptions, llvm::raw_ostream &os,
-                         ArrayRef<unsigned> columnWidths = {}) {
+                         const EntrySchema *entry = nullptr) {
   IRMapping mapping;
   OwningOpRef<ModuleOp> copy(cast<ModuleOp>(original->clone(mapping)));
   auto module = *copy->getOps<hw::HWModuleOp>().begin();
@@ -286,41 +281,39 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
   pm.addPass(createCSEPass());
   if (failed(pm.run(*copy)))
     return failure();
-  if (failed(ExportCpp::exportCpp(*copy, os)))
+  if (failed(emitFunction(*copy, os)))
     return failure();
-  return columnWidths.empty()
-             ? success()
-             : ExportCpp::exportCppColumns(*copy, os, columnWidths);
+  return entry ? emitFunction(*copy, os, entry) : success();
 }
 } // namespace
 
 LogicalResult
 ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
-                              llvm::ArrayRef<unsigned> columnWidths,
                               bool disableFilter) {
+  auto entry = getCppEntry(module);
+  if (failed(entry)) return failure();
+  if (entry->fields.empty())
+    return module.emitError("C++ predicate contract requires a typed Entry input");
   // Validate the complete function, including logic removed by factorization.
   std::string original;
   llvm::raw_string_ostream originalOS(original);
-  if (failed(exportCpp(module, originalOS)))
+  if (failed(emitFunction(module, originalOS)))
     return failure();
-  if (failed(exportCppColumns(module, originalOS, columnWidths)))
+  if (failed(emitFunction(module, originalOS, &*entry)))
     return failure();
   auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
   auto &body = hwModule.getBody().front();
-  if (body.getNumArguments() == 0 || columnWidths.empty())
+  if (body.getNumArguments() == 0)
     return hwModule.emitError("C++ predicate requires a typed Entry input");
   auto result = body.getTerminator()->getOperand(0);
   if (!result.getType().isInteger(1))
     return hwModule.emitError("predicate result must be one bit");
-  unsigned offset = 0;
-  for (unsigned width : columnWidths)
-    offset += width;
-  if (offset != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+  if (entry->width != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
     return hwModule.emitError(
         "predicate Entry type does not match its packed port");
   std::string generated = originalOS.str();
   llvm::raw_string_ostream generatedOS(generated);
-  PredicateAnalysis analysis(body.getArgument(0), columnWidths);
+  PredicateAnalysis analysis(body.getArgument(0), *entry);
   // Avoid reserved C++ identifiers when helper suffixes follow an underscore.
   if (!disableFilter && !hwModule.getName().endswith("_"))
     analysis.collect(result);
@@ -328,7 +321,7 @@ ExportCpp::exportCppPredicate(ModuleOp module, llvm::raw_ostream &os,
   if (!analysis.factors.empty()) {
     auto roots = analysis.plan();
     if (failed(emitScalar(module, result, "_residual", analysis.factors,
-                          generatedOS, columnWidths)))
+                          generatedOS, &*entry)))
       return failure();
     for (auto query : llvm::enumerate(analysis.queries))
       if (failed(emitScalar(module, query.value(),
