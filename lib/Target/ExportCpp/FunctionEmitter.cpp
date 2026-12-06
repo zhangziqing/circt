@@ -1,9 +1,9 @@
-//===- CppBits.cpp - Typed wide bit-vector function emission ---------------===//
+//===- FunctionEmitter.cpp - C++ function emission ---------------===//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "circt/Target/ExportCpp.h"
+#include "Emitter.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/DenseMap.h"
@@ -12,14 +12,7 @@
 using namespace circt;
 using namespace mlir;
 
-void ExportCpp::exportCppRuntime(llvm::raw_ostream &os) {
-  static constexpr const char runtime[] =
-#include "Runtime.inc"
-      ;
-  os << runtime << "\n";
-}
-
-LogicalResult ExportCpp::exportCppBits(hw::HWModuleOp module,
+static LogicalResult emitBitsFunction(hw::HWModuleOp module,
                                       llvm::raw_ostream &os,
                                       llvm::ArrayRef<unsigned> fields) {
   auto width = [](Value value) -> unsigned {
@@ -139,7 +132,7 @@ LogicalResult ExportCpp::exportCppBits(hw::HWModuleOp module,
   }
   auto result = output->getOperand(0);
   if (!names.count(result)) return output->emitError("output value was not emitted");
-  exportCppRuntime(os);
+  ExportCpp::emitRuntime(os);
   os << "\n#pragma once\n";
   if (fields.empty()) os << "static inline " << abi(width(result)) << " " << module.getName() << "(";
   else os << "struct columns_" << module.getName() << " {\n  template<class Columns>\n  "
@@ -157,4 +150,27 @@ LogicalResult ExportCpp::exportCppBits(hw::HWModuleOp module,
   os << code.str() << "  return " << names[result] << (width(result) <= 64 ? ".to_uint64()" : "") << ";\n}\n";
   if (!fields.empty()) os << "};\n";
   return success();
+}
+
+namespace {
+bool requiresBits(hw::HWModuleOp module) {
+  bool wide = false;
+  for (auto argument : module.getBody().front().getArguments())
+    if (auto integer = dyn_cast<IntegerType>(argument.getType())) wide |= integer.getWidth() > 64;
+  module.walk([&](Operation *op) {
+    for (Type type : op->getOperandTypes())
+      if (auto integer = dyn_cast<IntegerType>(type)) wide |= integer.getWidth() > 64;
+    for (Type type : op->getResultTypes())
+      if (auto integer = dyn_cast<IntegerType>(type)) wide |= integer.getWidth() > 64;
+  });
+  return wide;
+}
+
+} // namespace
+
+LogicalResult ExportCpp::emitFunction(hw::HWModuleOp module,
+                                      llvm::raw_ostream &os,
+                                      llvm::ArrayRef<unsigned> fields) {
+  if (requiresBits(module)) return emitBitsFunction(module, os, fields);
+  return emitNativeFunction(module, os, fields);
 }

@@ -4,7 +4,9 @@ file(READ ${CIRCT_SOURCE_DIR}/include/circt/Target/CppRuntime/Bits.h CPP_RUNTIME
 configure_file(Runtime.inc.in Runtime.inc @ONLY)
 
 add_circt_translation_library(CIRCTExportCpp
+  ExportCpp.cpp
   NativeEmitter.cpp
+  Runtime.cpp
   FunctionEmitter.cpp
   StorageAnalysis.cpp
   StorageLayout.cpp

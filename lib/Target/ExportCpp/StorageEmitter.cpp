@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "Emitter.h"
 #include "Entry.h"
-#include "StorageAnalysis.h"
 #include "StorageLayout.h"
-#include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/StringExtras.h"
 #include <numeric>
 
@@ -55,7 +53,7 @@ LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
                                       llvm::raw_ostream &os) {
   const auto &groups = layout.groups;
   os << "#pragma once\n";
-  exportCppRuntime(os);
+  emitRuntime(os);
   os << "#include <bitset>\n#include <utility>\n\nstruct layout_" << name << " {\n";
   os << "  using FieldWidths = std::integer_sequence<unsigned";
   for (auto &field : entry.fields) os << ", " << field.width;
@@ -133,11 +131,4 @@ LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
 )cpp";
   os << "};\n";
   return success();
-}
-
-LogicalResult ExportCpp::exportCppLayout(ModuleOp module, llvm::raw_ostream &os) {
-  auto analysis = analyzeStorage(module);
-  if (failed(analysis)) return failure();
-  return emitStorage(analysis->entry, analysis->name,
-                     planStorageLayout(*analysis), os);
 }

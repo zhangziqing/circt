@@ -11,7 +11,6 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
-#include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
@@ -23,11 +22,8 @@ namespace ExportCpp {
 /// values use the shared Bits runtime; existing narrow signatures are retained.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
-/// Shared bit-vector runtime, also used by generated storage layouts.
-void exportCppRuntime(llvm::raw_ostream &os);
+/// Emit the shared layout and state for a Storage context.
 mlir::LogicalResult exportCppLayout(mlir::ModuleOp module, llvm::raw_ostream &os);
-mlir::LogicalResult exportCppBits(hw::HWModuleOp module, llvm::raw_ostream &os,
-                                 llvm::ArrayRef<unsigned> fields = {});
 
 /// Preserve the Entry type in IR and introduce its packed compatibility port
 /// before standard FIRRTL lowering. No external layout description is needed.

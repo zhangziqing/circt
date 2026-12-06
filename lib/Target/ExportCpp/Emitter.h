@@ -3,12 +3,22 @@
 #define CIRCT_EXPORTCPP_EMITTER_H
 
 #include "mlir/Support/LogicalResult.h"
+#include "circt/Dialect/HW/HWOps.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace circt::ExportCpp {
 struct EntrySchema;
 struct LayoutPlan;
+
+bool isCppIdentifier(llvm::StringRef name);
+void emitRuntime(llvm::raw_ostream &os);
+mlir::LogicalResult emitFunction(hw::HWModuleOp module, llvm::raw_ostream &os,
+                                 llvm::ArrayRef<unsigned> fields = {});
+mlir::LogicalResult emitNativeFunction(hw::HWModuleOp module,
+                                       llvm::raw_ostream &os,
+                                       llvm::ArrayRef<unsigned> fields);
 
 mlir::LogicalResult emitStorage(const EntrySchema &entry, llvm::StringRef name,
                                 const LayoutPlan &layout,

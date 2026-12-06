@@ -1,4 +1,4 @@
-//===- ExportCpp.cpp - Restricted C++ function emitter -------------------===//
+//===- NativeEmitter.cpp - Native integer function emission -----------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "circt/Target/ExportCpp.h"
+#include "Emitter.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/DenseMap.h"
@@ -25,41 +25,6 @@ using namespace mlir;
 namespace {
 
 constexpr unsigned maxIntegerWidth = 64;
-
-bool isCXXKeyword(StringRef name) {
-  static const char *keywords[] = {
-      "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand",
-      "bitor", "bool", "break", "case", "catch", "char", "char16_t",
-      "char32_t", "class", "compl", "concept", "const", "consteval",
-      "constexpr", "constinit", "const_cast", "continue", "co_await",
-      "co_return", "co_yield", "decltype", "default", "delete", "do",
-      "double", "dynamic_cast", "else", "enum", "explicit", "export",
-      "extern", "false", "float", "for", "friend", "goto", "if",
-      "import", "inline", "int", "long", "module", "mutable",
-      "namespace", "new", "noexcept", "not", "not_eq", "nullptr",
-      "operator", "or", "or_eq", "private", "protected", "public",
-      "register", "reinterpret_cast", "requires", "return", "short",
-      "signed", "sizeof", "static", "static_assert", "static_cast",
-      "struct", "switch", "synchronized", "template", "this",
-      "thread_local", "throw", "true", "try", "typedef", "typeid",
-      "typename", "union", "unsigned", "using", "virtual", "void",
-      "volatile", "wchar_t", "while", "xor", "xor_eq"};
-  for (const char *keyword : keywords)
-    if (name == keyword)
-      return true;
-  return false;
-}
-
-bool isCXXIdentifier(StringRef name) {
-  if (name.empty() || name.front() == '_' || name.contains("__"))
-    return false;
-  auto isStart = [](char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-  };
-  auto isContinue = [&](char c) { return isStart(c) || isDigit(c) || c == '_'; };
-  return isStart(name.front()) && llvm::all_of(name.drop_front(), isContinue) &&
-         !isCXXKeyword(name) && name != "std" && name != "main";
-}
 
 int64_t getSupportedWidth(Type type) {
   auto integerType = type.dyn_cast<IntegerType>();
@@ -82,37 +47,13 @@ std::string signBitForWidth(unsigned width) {
   return "(std::uint64_t{1} << " + std::to_string(width - 1) + ")";
 }
 
-bool isMetadataOperation(Operation &op) {
-  // FIRRTL lowering retains this documentation-only object-model declaration.
-  return op.getName().getStringRef() == "om.class";
-}
-
-bool requiresBits(hw::HWModuleOp module) {
-  bool wide = false;
-  for (auto argument : module.getBody().front().getArguments())
-    if (auto integer = dyn_cast<IntegerType>(argument.getType())) wide |= integer.getWidth() > 64;
-  module.walk([&](Operation *op) {
-    for (Type type : op->getOperandTypes())
-      if (auto integer = dyn_cast<IntegerType>(type)) wide |= integer.getWidth() > 64;
-    for (Type type : op->getResultTypes())
-      if (auto integer = dyn_cast<IntegerType>(type)) wide |= integer.getWidth() > 64;
-  });
-  return wide;
-}
-
-class FunctionEmitter {
+class NativeFunctionEmitter {
 public:
-  FunctionEmitter(hw::HWModuleOp module, raw_ostream &os,
+  NativeFunctionEmitter(hw::HWModuleOp module, raw_ostream &os,
                   ArrayRef<unsigned> fieldWidths = {})
       : module(module), os(os), fieldWidths(fieldWidths) {}
 
   LogicalResult run() {
-    if (!isCXXIdentifier(module.getName())) {
-      module.emitError("top module name is not a supported C++ identifier: '")
-          << module.getName() << "'";
-      return failure();
-    }
-
     Block &body = module.getBody().front();
     if (module.getNumOutputPorts() != 1) {
       module.emitError("--emit-cpp requires exactly one output port");
@@ -517,54 +458,8 @@ private:
 
 } // namespace
 
-LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
-  SmallVector<hw::HWModuleOp> modules;
-  for (Operation &op : module.getBody()->getOperations()) {
-    if (auto hwModule = dyn_cast<hw::HWModuleOp>(op)) {
-      modules.push_back(hwModule);
-      continue;
-    }
-    if (isMetadataOperation(op))
-      continue;
-    op.emitOpError("unsupported top-level operation for --emit-cpp");
-    return failure();
-  }
-  if (modules.size() != 1) {
-    module.emitError("--emit-cpp requires exactly one hw.module; found ")
-        << modules.size();
-    return failure();
-  }
-
-  std::string generatedCode;
-  raw_string_ostream generatedOS(generatedCode);
-  if (!isCXXIdentifier(modules.front().getName()))
-    return modules.front().emitError("top module name is not a supported C++ identifier: '") << modules.front().getName() << "'";
-  if (requiresBits(modules.front()))
-    return exportCppBits(modules.front(), os);
-  if (failed(FunctionEmitter(modules.front(), generatedOS).run()))
-    return failure();
-  os << generatedOS.str();
-  return success();
-}
-
-LogicalResult ExportCpp::exportCppColumns(ModuleOp module, raw_ostream &os,
-                                          ArrayRef<unsigned> fieldWidths) {
-  if (failed(exportCpp(module, llvm::nulls())))
-    return failure();
-  unsigned total = 0;
-  for (unsigned width : fieldWidths) {
-    if (width == 0)
-      return module.emitError("invalid C++ column width");
-    total += width;
-  }
-  auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
-  auto &body = hwModule.getBody().front();
-  if (fieldWidths.empty() || !body.getNumArguments() ||
-      total != cast<IntegerType>(body.getArgument(0).getType()).getWidth())
-    return module.emitError("column emission requires a complete Entry layout");
-  if (requiresBits(hwModule))
-    return exportCppBits(hwModule, os, fieldWidths);
-  return FunctionEmitter(*module.getOps<hw::HWModuleOp>().begin(), os,
-                         fieldWidths)
-      .run();
+LogicalResult ExportCpp::emitNativeFunction(hw::HWModuleOp module,
+                                             raw_ostream &os,
+                                             ArrayRef<unsigned> fieldWidths) {
+  return NativeFunctionEmitter(module, os, fieldWidths).run();
 }
