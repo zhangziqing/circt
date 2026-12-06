@@ -2,7 +2,6 @@
 #include "StorageAnalysis.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "llvm/ADT/STLExtras.h"
-#include <functional>
 #include <optional>
 
 using namespace circt;
@@ -102,22 +101,6 @@ FailureOr<ExportCpp::StorageAnalysis> ExportCpp::analyzeStorage(ModuleOp module)
         auto range = selection(op->getOperand(0), entry);
         for (auto field : llvm::enumerate(analysis.entry.fields))
           if (!range || (field.value().offset < range->first + range->second && range->first < field.value().offset + field.value().width)) analysis.accesses[field.index()].uncertain = true;
-      }
-      if (function.getName().startswith("StoragePredicate_") && name == "firrtl.eq") {
-        // Estimate the maintenance of potential scalar equality indices. The
-        // predicate exporter still decides which factors actually use them.
-        std::function<bool(Value)> depends = [&](Value value) {
-          if (value == entry) return true;
-          if (auto *def = value.getDefiningOp()) {
-            if (isa<firrtl::WireOp>(def)) return true;
-            return llvm::any_of(def->getOperands(), depends);
-          }
-          return false;
-        };
-        for (unsigned i = 0; i < 2; ++i)
-          if (auto range = selection(op->getOperand(i), entry); range && !depends(op->getOperand(1 - i)))
-            for (auto field : llvm::enumerate(analysis.entry.fields))
-              if (range->first == field.value().offset && range->second == field.value().width && field.value().width > 1 && field.value().width <= 64) analysis.accesses[field.index()].indexed = true;
       }
       if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) || name == "firrtl.node" ||
           name == "firrtl.asUInt" || name == "firrtl.asSInt") return;

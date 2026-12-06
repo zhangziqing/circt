@@ -9,7 +9,7 @@ namespace {
 using Group = llvm::SmallVector<unsigned>;
 // Static, deliberately coarse weights. Counts describe IR sites, not measured
 // execution frequencies. Full scans and cycle copies use the same unit weight.
-constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5, indexCost = 6;
+constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
 int64_t cost(const Group &group, const ExportCpp::StorageAnalysis &analysis) {
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
@@ -22,9 +22,6 @@ int64_t cost(const Group &group, const ExportCpp::StorageAnalysis &analysis) {
   }
   unsigned words = (width + 63) / 64;
   int64_t result = (reads.size() * loadCost + writes.size() * storeCost) * words;
-  for (unsigned i : group)
-    if (analysis.accesses[i].indexed)
-      result += analysis.accesses[i].writes.size() * (indexCost + (group.size() > 1 ? extractCost : 0));
   if (group.size() > 1) {
     result += accesses * extractCost;
     for (unsigned write : writes)

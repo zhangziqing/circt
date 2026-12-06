@@ -7,7 +7,6 @@
 namespace circt::ExportCpp {
 struct FieldAccess {
   std::set<unsigned> reads, writes, computes;
-  bool indexed = false;
   bool uncertain = false;
 };
 struct StorageAnalysis {
