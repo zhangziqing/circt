@@ -202,6 +202,9 @@ static cl::opt<bool>
     cppPredicate("cpp-predicate",
                  cl::desc("Generate a C++ predicate contract from Entry IR"),
                  cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool> cppStorage(
+    "cpp-storage", cl::desc("Compile captured Storage descriptors from JSON"),
+    cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool> cppStorageABI(
     "cpp-storage-abi", cl::desc("Generate a Storage simulation bridge from JSON"),
     cl::init(false), cl::cat(mainCategory));
@@ -321,11 +324,54 @@ struct EmitSplitHGLDDPass
   }
 };
 
+/// Compile descriptor-owned circuits with the normal FIRRTL lowering pipeline.
+static Expected<std::string> compileStorageCircuit(
+    MLIRContext &context, firtool::FirtoolOptions &options, TimingScope &ts,
+    StringRef input, ExportCpp::StorageCompileKind kind) {
+  llvm::SourceMgr source;
+  source.AddNewSourceBuffer(MemoryBuffer::getMemBufferCopy(input, "storage.fir"), SMLoc());
+  auto timer = ts.nest("Storage circuit");
+  firrtl::FIRParserOptions parser;
+  auto module = importFIRFile(source, &context, timer, parser);
+  if (!module) return createStringError(inconvertibleErrorCode(), "invalid captured Storage circuit");
+  std::string result;
+  raw_string_ostream os(result);
+  if (kind == ExportCpp::StorageCompileKind::Layout) {
+    if (failed(ExportCpp::exportCppLayout(*module, os)))
+      return createStringError(inconvertibleErrorCode(), "Storage layout compilation failed");
+    return result;
+  }
+  if (failed(ExportCpp::prepareCppEntry(*module)))
+    return createStringError(inconvertibleErrorCode(), "invalid Storage callback Entry");
+  PassManager pm(&context);
+  pm.enableVerifier(verifyPasses);
+  if (failed(applyPassManagerCLOptions(pm)) ||
+      failed(firtool::populatePreprocessTransforms(pm, options)) ||
+      failed(firtool::populateCHIRRTLToLowFIRRTL(pm, options, "storage.fir")) ||
+      failed(firtool::populateLowFIRRTLToHW(pm, options)) || failed(pm.run(*module)))
+    return createStringError(inconvertibleErrorCode(), "Storage callback lowering failed");
+  auto emitted = kind == ExportCpp::StorageCompileKind::Predicate
+      ? ExportCpp::exportCppPredicate(*module, os, cppDisableFilter)
+      : ExportCpp::exportCpp(*module, os);
+  if (failed(emitted)) return createStringError(inconvertibleErrorCode(), "Storage callback emission failed");
+  return result;
+}
+
 /// Process a single buffer of the input.
 static LogicalResult processBuffer(
     MLIRContext &context, firtool::FirtoolOptions &firtoolOptions,
     TimingScope &ts, llvm::SourceMgr &sourceMgr,
     std::optional<std::unique_ptr<llvm::ToolOutputFile>> &outputFile) {
+
+  if (cppStorage) {
+    if (outputFormat != OutputCpp || cppPredicate || cppStorageLayout || cppStorageABI)
+      return emitError(UnknownLoc::get(&context), "Storage compilation requires --emit-cpp without other C++ modes");
+    return ExportCpp::exportCppStorage(
+        sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
+        (*outputFile)->os(), [&](StringRef input, ExportCpp::StorageCompileKind kind) {
+          return compileStorageCircuit(context, firtoolOptions, ts, input, kind);
+        });
+  }
 
   if (cppStorageABI) {
     if (outputFormat != OutputCpp || cppPredicate || cppStorageLayout || cppDisableFilter)
@@ -649,7 +695,7 @@ static LogicalResult executeFirtool(MLIRContext &context,
 
   // Figure out the input format if unspecified.
   if (inputFormat == InputUnspecified) {
-    if (cppStorageABI) inputFormat = InputFIRFile;
+    if (cppStorage || cppStorageABI) inputFormat = InputFIRFile;
     else if (StringRef(inputFilename).ends_with(".fir"))
       inputFormat = InputFIRFile;
     else if (StringRef(inputFilename).ends_with(".mlir") ||

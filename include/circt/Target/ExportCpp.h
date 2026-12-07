@@ -11,6 +11,8 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace circt {
@@ -20,6 +22,14 @@ namespace ExportCpp {
 /// values use the shared Bits runtime; existing narrow signatures are retained.
 /// Preserved Entry inputs also receive a callable using logical field access.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
+
+enum class StorageCompileKind { Layout, Function, Predicate };
+using StorageCompiler = llvm::function_ref<llvm::Expected<std::string>(
+    llvm::StringRef, StorageCompileKind)>;
+
+/// Compile a complete captured Storage program into an artifact bundle.
+mlir::LogicalResult exportCppStorage(llvm::StringRef input, llvm::raw_ostream &os,
+                                     StorageCompiler compile);
 
 /// Generate a simulation bridge from logical port metadata.
 mlir::LogicalResult exportCppStorageABI(llvm::StringRef input, llvm::raw_ostream &os);

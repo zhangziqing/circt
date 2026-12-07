@@ -2,6 +2,7 @@
 #ifndef CIRCT_EXPORTCPP_STORAGE_PROGRAM_H
 #define CIRCT_EXPORTCPP_STORAGE_PROGRAM_H
 
+#include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
@@ -49,6 +50,9 @@ struct StorageDescriptor {
 
 llvm::Expected<std::vector<StorageDescriptor>>
 parseStorageDescriptors(const llvm::json::Value &input);
+std::string storageLayoutContext(const StorageDescriptor &storage);
+llvm::Expected<llvm::json::Object>
+compileStoragePrograms(llvm::ArrayRef<StorageDescriptor> models, StorageCompiler compile);
 const StorageMember &storageMember(const StorageShape &shape,
                                    llvm::StringRef path);
 } // namespace circt::ExportCpp

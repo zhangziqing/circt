@@ -139,7 +139,8 @@ public:
   }
   StorageDescriptor descriptor(const json::Value &value) {
     StorageDescriptor result;
-    require(number(get(value, "schemaVersion")) == 6, "unsupported Storage descriptor schema");
+    auto version = number(get(value, "schemaVersion"));
+    require(version == 6 || version == 7, "unsupported Storage descriptor schema");
     result.id = id(get(value, "id"));
     auto entries = number(get(value, "entries"));
     require(entries > 0 && entries <= std::numeric_limits<int>::max(), "invalid Storage capacity");
@@ -204,6 +205,7 @@ public:
         if (op.kind == "WriteFieldOp") op.path = path(get(item, "fieldPath"));
       } else if (op.kind == "UpdateOp" || op.kind == "ForeachOp") {
         op.function = id(get(item, "transform"));
+        if (version >= 7) op.parameters = operands(get(item, "params"), true);
         if (op.kind == "UpdateOp") op.guard = operand("guard");
         else op.results = operands(get(item, "results"), false);
       } else if (op.kind == "CamQueryOp" || op.kind == "CamWriteOp") {
