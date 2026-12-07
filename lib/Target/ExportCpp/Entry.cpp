@@ -21,7 +21,7 @@ using namespace circt::ExportCpp;
 namespace {
 LogicalResult collectFields(firrtl::FIRRTLBaseType type, std::string path,
                             llvm::SmallVector<unsigned> indices,
-                            EntrySchema &schema) {
+                            EntryLayout &schema) {
   if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
     for (unsigned i = bundle.getNumElements(); i-- > 0;) {
       auto field = bundle.getElement(i);
@@ -60,7 +60,7 @@ LogicalResult collectFields(firrtl::FIRRTLBaseType type, std::string path,
 
 namespace {
 Value unpackEntry(OpBuilder &builder, Location loc, Type type, Value packed,
-                  const EntrySchema &schema, unsigned &nextField) {
+                  const EntryLayout &schema, unsigned &nextField) {
   if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
     SmallVector<Value> fields(bundle.getNumElements());
     for (unsigned i = bundle.getNumElements(); i-- > 0;)
@@ -84,15 +84,15 @@ Value unpackEntry(OpBuilder &builder, Location loc, Type type, Value packed,
 }
 } // namespace
 
-FailureOr<EntrySchema> EntrySchema::get(Type type) {
-  EntrySchema schema;
+FailureOr<EntryLayout> EntryLayout::get(Type type) {
+  EntryLayout schema;
   schema.type = dyn_cast<firrtl::FIRRTLBaseType>(type);
   if (!schema.type || failed(collectFields(schema.type, "", {}, schema)))
     return failure();
   return schema;
 }
 
-llvm::SmallVector<EntrySlice> EntrySchema::slices(unsigned offset,
+llvm::SmallVector<EntrySlice> EntryLayout::slices(unsigned offset,
                                                   unsigned width) const {
   llvm::SmallVector<EntrySlice> result;
   for (auto field : llvm::enumerate(fields)) {
@@ -106,11 +106,11 @@ llvm::SmallVector<EntrySlice> EntrySchema::slices(unsigned offset,
   return result;
 }
 
-FailureOr<EntrySchema> ExportCpp::getCppEntry(ModuleOp module) {
+FailureOr<EntryLayout> ExportCpp::getCppEntry(ModuleOp module) {
   auto type = module->getAttrOfType<TypeAttr>("cpp.entry_type");
   if (!type)
-    return EntrySchema{};
-  auto schema = EntrySchema::get(type.getValue());
+    return EntryLayout{};
+  auto schema = EntryLayout::get(type.getValue());
   if (failed(schema))
     return module.emitError("invalid preserved C++ Entry type");
   return schema;
@@ -136,7 +136,7 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
   if (auto integer = dyn_cast<firrtl::IntType>(entry.getType()))
     if (integer.getWidthOrSentinel() < 1)
       return success();
-  auto schema = EntrySchema::get(entry.getType());
+  auto schema = EntryLayout::get(entry.getType());
   if (failed(schema))
     return function.emitError(
         "C++ Entry requires nonempty passive integer fields with known widths");
@@ -163,7 +163,7 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
   return success();
 }
 
-std::optional<EntryField> EntrySchema::member(llvm::StringRef path) const {
+std::optional<EntryField> EntryLayout::member(llvm::StringRef path) const {
   EntryField result{"", type, 0, width, {}};
   while (!path.empty()) {
     if (auto bundle = dyn_cast<firrtl::BundleType>(result.type)) {

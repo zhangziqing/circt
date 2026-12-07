@@ -14,21 +14,21 @@
 
 namespace intention {
 template <unsigned Width>
-using StorageValue =
+using IntentionValue =
     std::conditional_t<(Width <= 64), std::uint64_t, Bits<Width, false>>;
 constexpr std::uint64_t mask(unsigned width) {
   return width == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << width) - 1;
 }
 template <class, class Predicate, class State, class... Parameters>
-struct StorageHasCandidates : std::false_type {};
+struct IntentionHasCandidates : std::false_type {};
 template <class Predicate, class State, class... Parameters>
-struct StorageHasCandidates<
+struct IntentionHasCandidates<
     std::void_t<decltype(std::declval<Predicate>().candidates(
         std::declval<const State &>(), std::declval<Parameters>()...))>,
     Predicate, State, Parameters...> : std::true_type {};
 
 template <std::size_t Entries, class Layout, unsigned... FieldWidths>
-class StorageModelWithLayoutImpl {
+class IntentionModelWithLayoutImpl {
   static constexpr unsigned Width = Layout::width;
   static_assert(Entries > 0 && sizeof...(FieldWidths) > 0,
                 "invalid storage shape");
@@ -38,7 +38,7 @@ class StorageModelWithLayoutImpl {
 
 public:
   using State = typename Layout::template State<Entries>;
-  using Value = StorageValue<Width>;
+  using Value = IntentionValue<Width>;
   using Mask = std::bitset<Entries>;
   static constexpr std::size_t MaskWords = (Entries + 63) / 64;
   template <std::size_t Field>
@@ -194,7 +194,7 @@ public:
   }
   template <unsigned Offset, unsigned FieldWidth, class Input, class Predicate,
             class... Parameters>
-  void camWriteFiltered(const StorageModelWithLayoutImpl &current,
+  void camWriteFiltered(const IntentionModelWithLayoutImpl &current,
                         const Mask &candidates, bool enabled, Input value,
                         Predicate predicate, Parameters... parameters) {
     if (!enabled)
@@ -206,7 +206,7 @@ public:
     });
   }
   template <class Function, class... Parameters>
-  void update(const StorageModelWithLayoutImpl &current, bool enabled,
+  void update(const IntentionModelWithLayoutImpl &current, bool enabled,
               Function function, Parameters... parameters) {
     if (!enabled)
       return;
@@ -215,9 +215,9 @@ public:
   }
   template <class Predicate, class... Parameters>
   bool camAny(Predicate predicate, Parameters... parameters) const {
-    if constexpr (StorageHasCandidates<void, Predicate,
-                                       StorageModelWithLayoutImpl,
-                                       Parameters...>::value)
+    if constexpr (IntentionHasCandidates<void, Predicate,
+                                         IntentionModelWithLayoutImpl,
+                                         Parameters...>::value)
       return camAnyFiltered(predicate.candidates(*this, parameters...),
                             predicate, parameters...);
     for (std::size_t i = 0; i < Entries; ++i)
@@ -227,9 +227,9 @@ public:
   }
   template <class Predicate, class... Parameters>
   Mask camHitMask(Predicate predicate, Parameters... parameters) const {
-    if constexpr (StorageHasCandidates<void, Predicate,
-                                       StorageModelWithLayoutImpl,
-                                       Parameters...>::value)
+    if constexpr (IntentionHasCandidates<void, Predicate,
+                                         IntentionModelWithLayoutImpl,
+                                         Parameters...>::value)
       return camHitMaskFiltered(predicate.candidates(*this, parameters...),
                                 predicate, parameters...);
     Mask result{};
@@ -240,9 +240,9 @@ public:
   template <class Predicate, class Consumer, class... Parameters>
   void camHitIdxInto(Predicate predicate, Consumer consume,
                      Parameters... parameters) const {
-    if constexpr (StorageHasCandidates<void, Predicate,
-                                       StorageModelWithLayoutImpl,
-                                       Parameters...>::value)
+    if constexpr (IntentionHasCandidates<void, Predicate,
+                                         IntentionModelWithLayoutImpl,
+                                         Parameters...>::value)
       return camHitIdxIntoFiltered(predicate.candidates(*this, parameters...),
                                    predicate, consume, parameters...);
     std::size_t rank = 0;
@@ -256,9 +256,9 @@ public:
             class... Parameters>
   bool camReadInto(Predicate predicate, Consumer consume,
                    Parameters... parameters) const {
-    if constexpr (StorageHasCandidates<void, Predicate,
-                                       StorageModelWithLayoutImpl,
-                                       Parameters...>::value)
+    if constexpr (IntentionHasCandidates<void, Predicate,
+                                         IntentionModelWithLayoutImpl,
+                                         Parameters...>::value)
       return camReadIntoFiltered<MaxHits>(
           predicate.candidates(*this, parameters...), predicate, consume,
           parameters...);
@@ -280,13 +280,13 @@ public:
   }
   template <unsigned Offset, unsigned FieldWidth, class Input, class Predicate,
             class... Parameters>
-  void camWrite(const StorageModelWithLayoutImpl &current, bool enabled,
+  void camWrite(const IntentionModelWithLayoutImpl &current, bool enabled,
                 Input value, Predicate predicate, Parameters... parameters) {
     if (!enabled)
       return;
-    if constexpr (StorageHasCandidates<void, Predicate,
-                                       StorageModelWithLayoutImpl,
-                                       Parameters...>::value)
+    if constexpr (IntentionHasCandidates<void, Predicate,
+                                         IntentionModelWithLayoutImpl,
+                                         Parameters...>::value)
       return camWriteFiltered<Offset, FieldWidth>(
           current, predicate.candidates(current, parameters...), true, value,
           predicate, parameters...);
@@ -317,14 +317,14 @@ public:
 
 template <std::size_t Entries, class Layout,
           class Widths = typename Layout::FieldWidths>
-struct StorageLayoutModel;
+struct IntentionLayoutModel;
 template <std::size_t Entries, class Layout, unsigned... Widths>
-struct StorageLayoutModel<Entries, Layout,
-                          std::integer_sequence<unsigned, Widths...>> {
-  using Type = StorageModelWithLayoutImpl<Entries, Layout, Widths...>;
+struct IntentionLayoutModel<Entries, Layout,
+                            std::integer_sequence<unsigned, Widths...>> {
+  using Type = IntentionModelWithLayoutImpl<Entries, Layout, Widths...>;
 };
 template <std::size_t Entries, class Layout>
-using StorageModelWithLayout =
-    typename StorageLayoutModel<Entries, Layout>::Type;
+using IntentionModelWithLayout =
+    typename IntentionLayoutModel<Entries, Layout>::Type;
 } // namespace intention
 #endif

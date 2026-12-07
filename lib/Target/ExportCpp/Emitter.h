@@ -2,7 +2,7 @@
 #ifndef CIRCT_EXPORTCPP_EMITTER_H
 #define CIRCT_EXPORTCPP_EMITTER_H
 
-#include "StorageIR.h"
+#include "IntentionIR.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
@@ -16,40 +16,40 @@ class HWModuleOp;
 }
 namespace circt::ExportCpp {
 
-struct StoragePort {
+struct IntentionPort {
   std::string name;
   unsigned width;
   bool output = false;
   std::string source{};
   unsigned offset = 0, bits = 0;
 };
-struct StorageResultField {
+struct IntentionResultField {
   unsigned width, offset;
 };
-struct StorageResultPacking {
-  std::vector<StorageResultField> fields;
+struct IntentionResultPacking {
+  std::vector<IntentionResultField> fields;
   unsigned words = 0;
-  explicit StorageResultPacking(llvm::ArrayRef<unsigned> widths = {});
+  explicit IntentionResultPacking(llvm::ArrayRef<unsigned> widths = {});
 };
-struct StorageBridge {
+struct IntentionBridge {
   std::string kind, name, symbol;
-  StorageResultPacking packing;
-  std::vector<StoragePort> arguments;
+  IntentionResultPacking packing;
+  std::vector<IntentionPort> arguments;
   int64_t storage = 0, op = 0, function = 0;
   int64_t width = 0, count = 0;
   bool overflow = false;
   std::vector<int64_t> parameters, results;
-  std::vector<StoragePort> ports;
+  std::vector<IntentionPort> ports;
   std::vector<std::string> guards;
 };
 
-std::string emitStorageBridge(const StorageBridge &bridge,
-                              llvm::StringRef name);
-std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);
-std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports,
-                              llvm::ArrayRef<StoragePort> arguments);
+std::string emitIntentionBridge(const IntentionBridge &bridge,
+                                llvm::StringRef name);
+std::string intentionCppArguments(llvm::ArrayRef<IntentionPort> ports);
+std::string intentionCppAliases(llvm::ArrayRef<IntentionPort> ports,
+                                llvm::ArrayRef<IntentionPort> arguments);
 
-struct StorageAnalysis;
+struct IntentionAnalysis;
 
 struct LayoutGroup {
   llvm::SmallVector<unsigned> fields;
@@ -58,31 +58,32 @@ struct LayoutGroup {
 };
 
 /// Physical decisions computed once, before C++ emission.
-struct LayoutPlan {
+struct PhysicalLayout {
   llvm::SmallVector<LayoutGroup> groups;
   llvm::SmallVector<unsigned> groupOf, shifts;
 };
 
-LayoutPlan planStorageLayout(const StorageAnalysis &analysis);
+PhysicalLayout planPhysicalLayout(const IntentionAnalysis &analysis);
 
-std::string storageQueryCpp(const StorageIR &storage,
-                            const StorageOperation &operation,
-                            const StorageBridge &bridge);
+std::string intentionQueryCpp(const IntentionIR &storage,
+                              const IntentionOperation &operation,
+                              const IntentionBridge &bridge);
 std::string
-storageExecutionCpp(llvm::ArrayRef<StorageIR> models,
-                    llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
+intentionExecutionCpp(llvm::ArrayRef<IntentionIR> models,
+                      llvm::ArrayRef<std::vector<IntentionBridge>> interfaces);
 
-void emitStorageRuntime(llvm::raw_ostream &os);
-std::string storageFunctionBindings(
-    const std::map<uint64_t, const StorageFunction *> &functions,
+void emitIntentionRuntime(llvm::raw_ostream &os);
+std::string intentionFunctionBindings(
+    const std::map<uint64_t, const IntentionFunction *> &functions,
     const std::set<uint64_t> &predicates);
 void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
-                                 const EntrySchema *entry = nullptr);
+                                 const EntryLayout *entry = nullptr);
 mlir::LogicalResult emitFunction(hw::HWModuleOp module, llvm::raw_ostream &os,
-                                 const EntrySchema *entry = nullptr);
-mlir::LogicalResult emitStorage(const EntrySchema &entry, llvm::StringRef name,
-                                const LayoutPlan &layout,
-                                llvm::raw_ostream &os);
+                                 const EntryLayout *entry = nullptr);
+mlir::LogicalResult emitIntention(const EntryLayout &entry,
+                                  llvm::StringRef name,
+                                  const PhysicalLayout &layout,
+                                  llvm::raw_ostream &os);
 } // namespace circt::ExportCpp
 #endif

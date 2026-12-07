@@ -13,7 +13,7 @@ static std::string join(ArrayRef<std::string> names,
                         StringRef separator = ", ") {
   return llvm::join(names, separator);
 }
-static std::string svArguments(ArrayRef<StoragePort> ports) {
+static std::string svArguments(ArrayRef<IntentionPort> ports) {
   std::string result;
   for (auto &port : ports) {
     if (!result.empty())
@@ -23,7 +23,7 @@ static std::string svArguments(ArrayRef<StoragePort> ports) {
   }
   return result;
 }
-static std::string svValues(ArrayRef<StoragePort> arguments) {
+static std::string svValues(ArrayRef<IntentionPort> arguments) {
   std::string result;
   for (auto &argument : arguments) {
     if (argument.output || argument.source.empty())
@@ -36,7 +36,7 @@ static std::string svValues(ArrayRef<StoragePort> arguments) {
   }
   return result;
 }
-static std::string readBridge(const StorageBridge &bridge, StringRef name) {
+static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
   const bool batch = bridge.kind == "batch";
   const unsigned count = batch ? bridge.count : 1;
   const auto &symbol = bridge.symbol;
@@ -81,7 +81,7 @@ static std::string readBridge(const StorageBridge &bridge, StringRef name) {
          "  always_comb begin\n    " + symbol + "(" + call + ");\n" + outputs +
          "  end\nendmodule\n";
 }
-static std::string queryBridge(const StorageBridge &bridge, StringRef name) {
+static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
   const auto &packing = bridge.packing;
   auto &params = bridge.ports;
   const auto &symbol = bridge.symbol;
@@ -108,10 +108,10 @@ static std::string queryBridge(const StorageBridge &bridge, StringRef name) {
          "(epoch" + call + ", overflow);\n" + outputs + "    end else begin\n" +
          zeros + "      overflow = 0;\n    end\n  end\nendmodule\n";
 }
-static std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
+static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
   const auto &symbol = bridge.symbol;
   std::string ports;
-  for (auto &port : ArrayRef<StoragePort>(bridge.ports).drop_front())
+  for (auto &port : ArrayRef<IntentionPort>(bridge.ports).drop_front())
     ports +=
         ", input " +
         (port.width == 1 ? "" : "[" + std::to_string(port.width - 1) + ":0] ") +
@@ -128,8 +128,8 @@ static std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
          svValues(bridge.arguments) +
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
-std::string circt::ExportCpp::emitStorageBridge(const StorageBridge &bridge,
-                                                StringRef name) {
+std::string circt::ExportCpp::emitIntentionBridge(const IntentionBridge &bridge,
+                                                  StringRef name) {
   if (bridge.kind == "read" || bridge.kind == "batch")
     return readBridge(bridge, name);
   if (bridge.kind == "query")
