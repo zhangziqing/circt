@@ -45,45 +45,7 @@ std::vector<StoragePort> named(StringRef prefix, ArrayRef<int64_t> widths) {
     ports.push_back({(prefix + Twine(i)).str(), unsigned(widths[i])});
   return ports;
 }
-struct Bridge {
-  std::string kind;
-  int64_t storage = 0, op = 0, function = 0;
-  int64_t width = 0, count = 0;
-  bool overflow = false;
-  std::vector<int64_t> parameters, results;
-  std::vector<StoragePort> ports;
-  std::vector<std::string> guards;
-};
-bool fromJSON(const json::Value &value, Bridge &bridge, json::Path path) {
-  json::ObjectMapper map(value, path);
-  const auto id = [&](StringRef key, int64_t &out, bool optional = false) {
-    auto *object = value.getAsObject();
-    auto *field = object ? object->get(key) : nullptr;
-    if (!field && optional)
-      return true;
-    if (field) {
-      if (auto text = field->getAsString()) {
-        if (!text->getAsInteger(10, out))
-          return true;
-      } else if (auto number = field->getAsInteger()) {
-        out = *number;
-        return true;
-      }
-    }
-    path.field(key).report("expected Storage integer identity");
-    return false;
-  };
-  return map && map.map("kind", bridge.kind) && id("storage", bridge.storage) &&
-         id("op", bridge.op, true) && id("function", bridge.function, true) &&
-         map.mapOptional("width", bridge.width) &&
-         map.mapOptional("count", bridge.count) &&
-         map.mapOptional("overflow", bridge.overflow) &&
-         map.mapOptional("parameters", bridge.parameters) &&
-         map.mapOptional("results", bridge.results) &&
-         map.mapOptional("ports", bridge.ports) &&
-         map.mapOptional("guards", bridge.guards);
-}
-std::string readBridge(const Bridge &bridge, StringRef name) {
+std::string readBridge(const StorageBridge &bridge, StringRef name) {
   const bool batch = bridge.kind == "batch";
   const unsigned count = batch ? bridge.count : 1;
   auto symbol = storageSymbol(batch ? "read_batch" : "read", bridge.storage);
@@ -131,7 +93,7 @@ std::string readBridge(const Bridge &bridge, StringRef name) {
          ");\n" + locals + "  always_comb begin\n    " + symbol + "(" + call +
          ");\n" + outputs + "  end\nendmodule\n";
 }
-std::string queryBridge(const Bridge &bridge, StringRef name) {
+std::string queryBridge(const StorageBridge &bridge, StringRef name) {
   StorageResultPacking packing(
       std::vector<unsigned>(bridge.results.begin(), bridge.results.end()));
   auto params = named("parameter_", bridge.parameters);
@@ -163,7 +125,7 @@ std::string queryBridge(const Bridge &bridge, StringRef name) {
          "    end else begin\n" + zeros +
          "      overflow = 0;\n    end\n  end\nendmodule\n";
 }
-std::string cycleBridge(const Bridge &bridge, StringRef name) {
+std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
   auto symbol = storageSymbol("cycle", bridge.storage);
   std::string ports;
   for (auto &port : ArrayRef<StoragePort>(bridge.ports).drop_front())
@@ -183,86 +145,10 @@ std::string cycleBridge(const Bridge &bridge, StringRef name) {
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
 } // namespace
-Expected<json::Object>
-circt::ExportCpp::storageBridge(const json::Value &request) {
-  Bridge bridge;
-  json::Path::Root path;
-  if (!fromJSON(request, bridge, path))
-    return path.getError();
-  auto positive = [](int64_t width) {
-    return width > 0 && width <= std::numeric_limits<int>::max();
-  };
-  if (bridge.storage < 0 || bridge.op < 0 || bridge.function < 0)
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage bridge identity");
-  if (!llvm::all_of(bridge.parameters, positive) ||
-      !llvm::all_of(bridge.results, positive))
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage bridge width");
-  uint64_t total = 0;
-  for (auto width : bridge.results)
-    total += uint64_t(width) + 63;
-  if (total > unsigned(std::numeric_limits<int>::max()))
-    return createStringError(inconvertibleErrorCode(),
-                             "Storage result packing overflow");
-  std::set<std::string> portNames;
-  for (auto &port : bridge.ports)
-    if (!portNames.insert(port.name).second)
-      return createStringError(inconvertibleErrorCode(),
-                               "duplicate Storage bridge port");
-  for (auto &guard : bridge.guards)
-    if (!llvm::any_of(bridge.ports,
-                      [&](auto &p) { return p.name == guard && p.width == 1; }))
-      return createStringError(inconvertibleErrorCode(),
-                               "invalid Storage cycle guard");
-  if (bridge.kind == "cycle")
-    bridge.ports = orderCyclePorts(std::move(bridge.ports));
-  std::string name, source;
-  if (bridge.kind == "read" || bridge.kind == "batch") {
-    if (!positive(bridge.width) ||
-        (bridge.kind == "batch" && !positive(bridge.count)))
-      return createStringError(inconvertibleErrorCode(),
-                               "invalid Storage read bridge");
-    name = bridge.kind == "read"
-               ? "StorageReadBridge_" + std::to_string(bridge.storage) + "_" +
-                     std::to_string(bridge.op)
-               : "StorageReadBatchBridge_" + std::to_string(bridge.storage);
-    source = readBridge(bridge, name);
-  } else if (bridge.kind == "query" && !bridge.results.empty()) {
-    name = "StorageFunctionQuery_" + std::to_string(bridge.storage) + "_" +
-           std::to_string(bridge.op) + "_fn_" + std::to_string(bridge.function);
-    source = queryBridge(bridge, name);
-  } else if (bridge.kind == "cycle" && !bridge.ports.empty() &&
-             bridge.ports.front().name == "reset" &&
-             bridge.ports.front().width == 1) {
-    name = "StorageCycleBridge_" + std::to_string(bridge.storage);
-    source = cycleBridge(bridge, name);
-  } else
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage bridge kind or ports");
-  StorageResultPacking packing(
-      std::vector<unsigned>(bridge.results.begin(), bridge.results.end()));
-  json::Array fields;
-  for (auto &field : packing.fields)
-    fields.push_back(
-        json::Object{{"width", field.width}, {"offset", field.offset}});
-  return json::Object{{"name", name},
-                      {"source", source},
-                      {"words", packing.words},
-                      {"fields", std::move(fields)}};
-}
-mlir::LogicalResult circt::ExportCpp::exportCppStorageABI(StringRef input,
-                                                          raw_ostream &os) {
-  auto json = json::parse(input);
-  if (!json) {
-    errs() << toString(json.takeError()) << "\n";
-    return mlir::failure();
-  }
-  auto bridge = storageBridge(*json);
-  if (!bridge) {
-    errs() << toString(bridge.takeError()) << "\n";
-    return mlir::failure();
-  }
-  os << formatv("{0:2}", json::Value(std::move(*bridge)));
-  return mlir::success();
+std::string circt::ExportCpp::emitStorageBridge(const StorageBridge &bridge, StringRef name) {
+  if (bridge.kind == "read" || bridge.kind == "batch")
+    return readBridge(bridge, name);
+  if (bridge.kind == "query")
+    return queryBridge(bridge, name);
+  return cycleBridge(bridge, name);
 }

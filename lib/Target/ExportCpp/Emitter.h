@@ -21,6 +21,17 @@ struct StoragePort {
   std::string name;
   unsigned width;
 };
+struct StorageBridge {
+  std::string kind;
+  int64_t storage = 0, op = 0, function = 0;
+  int64_t width = 0, count = 0;
+  bool overflow = false;
+  std::vector<int64_t> parameters, results;
+  std::vector<StoragePort> ports;
+  std::vector<std::string> guards;
+};
+
+std::string emitStorageBridge(const StorageBridge &bridge, llvm::StringRef name);
 struct StorageResultField {
   unsigned width, offset;
 };
@@ -30,7 +41,6 @@ struct StorageResultPacking {
   explicit StorageResultPacking(llvm::ArrayRef<unsigned> widths);
 };
 std::vector<StoragePort> storageExpandedPorts(llvm::ArrayRef<StoragePort> ports);
-bool fromJSON(const llvm::json::Value &value, StoragePort &port, llvm::json::Path path);
 std::string storageSymbol(llvm::StringRef kind, uint64_t storage);
 std::vector<StoragePort> orderCyclePorts(std::vector<StoragePort> ports);
 std::vector<StoragePort> storageCyclePorts(const StorageDescriptor &storage);
