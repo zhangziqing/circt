@@ -16,38 +16,38 @@ class HWModuleOp;
 }
 namespace circt::ExportCpp {
 
-struct StoragePort {
+struct IntentionPort {
   std::string name;
   unsigned width;
   bool output = false;
   std::string source{};
   unsigned offset = 0, bits = 0;
 };
-struct StorageResultField {
+struct IntentionResultField {
   unsigned width, offset;
 };
-struct StorageResultPacking {
-  std::vector<StorageResultField> fields;
+struct IntentionResultPacking {
+  std::vector<IntentionResultField> fields;
   unsigned words = 0;
-  explicit StorageResultPacking(llvm::ArrayRef<unsigned> widths = {});
+  explicit IntentionResultPacking(llvm::ArrayRef<unsigned> widths = {});
 };
-struct StorageBridge {
+struct IntentionBridge {
   std::string kind, name, symbol;
-  StorageResultPacking packing;
-  std::vector<StoragePort> arguments;
+  IntentionResultPacking packing;
+  std::vector<IntentionPort> arguments;
   int64_t storage = 0, op = 0, function = 0;
   int64_t width = 0, count = 0;
   bool overflow = false;
   std::vector<int64_t> parameters, results;
-  std::vector<StoragePort> ports;
+  std::vector<IntentionPort> ports;
   std::vector<std::string> guards;
 };
 
-std::string emitStorageBridge(const StorageBridge &bridge,
+std::string emitStorageBridge(const IntentionBridge &bridge,
                               llvm::StringRef name);
-std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);
-std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports,
-                              llvm::ArrayRef<StoragePort> arguments);
+std::string storageCppArguments(llvm::ArrayRef<IntentionPort> ports);
+std::string storageCppAliases(llvm::ArrayRef<IntentionPort> ports,
+                              llvm::ArrayRef<IntentionPort> arguments);
 
 struct IntentionAnalysis;
 
@@ -67,10 +67,10 @@ PhysicalLayout planPhysicalLayout(const IntentionAnalysis &analysis);
 
 std::string storageQueryCpp(const IntentionIR &storage,
                             const IntentionOperation &operation,
-                            const StorageBridge &bridge);
+                            const IntentionBridge &bridge);
 std::string
 storageExecutionCpp(llvm::ArrayRef<IntentionIR> models,
-                    llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
+                    llvm::ArrayRef<std::vector<IntentionBridge>> interfaces);
 
 void emitStorageRuntime(llvm::raw_ostream &os);
 std::string storageFunctionBindings(
