@@ -4,7 +4,7 @@
 // RUN: firtool --emit-cpp --cpp-storage-layout %t/signed.fir -o %t/signed.hpp
 // RUN: firtool --emit-cpp %t/operations8.fir -o %t/operations8.hpp
 // RUN: firtool --emit-cpp %t/operations65.fir -o %t/operations65.hpp
-// RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%t %t/check.cpp -o %t/check
+// RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%t -I%INC% %t/check.cpp -o %t/check
 // RUN: %t/check
 // RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%INC% %t/bits.cpp -o %t/bits-check
 // RUN: %t/bits-check
@@ -17,11 +17,36 @@
 #include "signed.hpp"
 #include "operations8.hpp"
 #include "operations65.hpp"
+#include "circt/Target/CppRuntime/Storage.h"
 #include <cassert>
+#include <random>
 using Layout = layout_Storage_0;
 static_assert(Layout::groups[3] == Layout::groups[4]);
 static_assert(Layout::groups[1] != Layout::groups[2]);
 int main() {
+  using Model = intention::StorageModelWithLayout<72, Layout>;
+  static_assert(sizeof(Model) == sizeof(Model::State));
+  Model model;
+  std::array<std::bitset<150>, 72> reference{};
+  std::mt19937_64 random(6);
+  for (unsigned cycle = 0; cycle < 40; ++cycle) {
+    auto next = model;
+    for (unsigned j = 0; j < 20; ++j) {
+      const unsigned index = random() % 74;
+      const auto value = intention::Bits<150>::from_words(std::array<std::uint64_t, 3>{{random(), random(), random()}});
+      if (j % 2) next.write<0, 150>(true, index, value);
+      else next.write<5, 138>(true, index, value);
+      if (index < 72)
+        for (unsigned bit = (j % 2 ? 0 : 5); bit < (j % 2 ? 150 : 143); ++bit)
+          reference[index][bit] = (value.word((bit - (j % 2 ? 0 : 5)) / 64) >>
+                                  ((bit - (j % 2 ? 0 : 5)) % 64)) & 1;
+    }
+    model = next;
+    for (unsigned i = 0; i < 72; ++i)
+      for (unsigned bit = 0; bit < 150; ++bit)
+        assert(((model.read(i).word(bit / 64) >> (bit % 64)) & 1) == reference[i][bit]);
+    assert(!static_cast<bool>(model.read(72)));
+  }
   Layout::State<72> state;
   const auto &view = state;
   static_assert(!std::is_const_v<std::remove_reference_t<decltype(state.group<0>())>>);
