@@ -72,6 +72,35 @@ private:
       return result;
     }
   }
+  template <unsigned Offset, unsigned FieldWidth, std::size_t Field>
+  StorageValue<FieldWidth> gatherField(std::size_t index) const {
+    constexpr unsigned widths[]{FieldWidths...};
+    constexpr unsigned begin = Layout::offsets[Field];
+    constexpr unsigned low = Offset > begin ? Offset : begin;
+    constexpr unsigned end = begin + widths[Field];
+    constexpr unsigned high =
+        Offset + FieldWidth < end ? Offset + FieldWidth : end;
+    if constexpr (low >= high)
+      return {};
+    else if constexpr (FieldWidth <= 64 && widths[Field] <= 64)
+      return ((field<Field>(index) >> (low - begin)) & mask(high - low))
+             << (low - Offset);
+    else {
+      const auto bits = Bits<widths[Field]>{field<Field>(index)}
+                            .template slice<high - begin - 1, low - begin>();
+      const auto value =
+          Bits<FieldWidth>{bits}.shift_left(Bits<64>{low - Offset});
+      if constexpr (FieldWidth <= 64)
+        return value.to_uint64();
+      else
+        return value;
+    }
+  }
+  template <unsigned Offset, unsigned FieldWidth, std::size_t... Field>
+  StorageValue<FieldWidth> gatherField(std::size_t index,
+                                       std::index_sequence<Field...>) const {
+    return (gatherField<Offset, FieldWidth, Field>(index) | ...);
+  }
   template <unsigned Offset, unsigned FieldWidth, std::size_t Field,
             class Input>
   void scatter(std::size_t index, Input value) {
@@ -132,6 +161,14 @@ private:
 
 public:
   Value read(std::uint64_t index) const { return gather(index, Fields{}); }
+  template <unsigned Offset, unsigned FieldWidth>
+  StorageValue<FieldWidth> readField(std::uint64_t index) const {
+    static_assert(FieldWidth > 0 && Offset + FieldWidth <= Width,
+                  "invalid field read range");
+    if (index >= Entries)
+      return {};
+    return gatherField<Offset, FieldWidth>(index, Fields{});
+  }
   template <class Function, class Consumer, class... Parameters>
   void foreachInto(Function function, Consumer consume,
                    Parameters... parameters) const {

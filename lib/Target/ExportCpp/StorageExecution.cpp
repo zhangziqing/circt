@@ -2,6 +2,7 @@
 #include "StorageABI.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
+#include <utility>
 
 using namespace llvm;
 using namespace circt::ExportCpp;
@@ -29,39 +30,63 @@ std::string constant(unsigned width, StringRef decimal) {
   return result + "}})";
 }
 void readFunctions(raw_ostream &os, const StorageDescriptor &s) {
-  auto count = llvm::count_if(s.operations,
-                              [](auto &op) { return op.kind == "ReadOp"; });
-  if (!count)
+  std::vector<const StorageOperation *> reads;
+  for (auto &op : s.operations)
+    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
+      reads.push_back(&op);
+  if (reads.empty())
     return;
   auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
-  if (s.entry.width <= 64)
-    os << "extern \"C\" unsigned long long " << storageSymbol("read", s.id)
-       << "(unsigned long long index, svBit epoch) { return " << current
-       << ".read(index); }\n";
-  else {
-    os << "extern \"C\" void " << storageSymbol("read", s.id)
-       << "(unsigned long long index, svBit epoch";
-    for (unsigned i = 0; i < words(s.entry.width); ++i)
-      os << ", unsigned long long *word_" << i;
-    os << ") {\n  const auto value = " << current << ".read(index);\n";
-    for (unsigned i = 0; i < words(s.entry.width); ++i)
-      os << "  *word_" << i << " = value.word(" << i << ");\n";
-    os << "}\n";
+  auto access = [&](const StorageOperation &op, StringRef index) {
+    std::string method = "read";
+    if (op.kind == "ReadFieldOp") {
+      auto &field = storageMember(s.entry, op.path);
+      method = "readField<" + std::to_string(field.offset) + ", " +
+               std::to_string(field.width) + ">";
+    }
+    return current + "." + method + "(" + index.str() + ")";
+  };
+  bool emittedRead = false;
+  for (auto *op : reads) {
+    const bool field = op->kind == "ReadFieldOp";
+    if (!field && std::exchange(emittedRead, true))
+      continue;
+    auto width = storageMember(s.entry, op->path).width;
+    auto symbol = storageSymbol(field ? "read_field" : "read", s.id);
+    if (field)
+      symbol += "_" + std::to_string(op->id);
+    if (width <= 64)
+      os << "extern \"C\" unsigned long long " << symbol
+         << "(unsigned long long index, svBit epoch) { return "
+         << access(*op, "index") << "; }\n";
+    else {
+      os << "extern \"C\" void " << symbol
+         << "(unsigned long long index, svBit epoch";
+      for (unsigned i = 0; i < words(width); ++i)
+        os << ", unsigned long long *word_" << i;
+      os << ") {\n  const auto value = " << access(*op, "index") << ";\n";
+      for (unsigned i = 0; i < words(width); ++i)
+        os << "  *word_" << i << " = value.word(" << i << ");\n";
+      os << "}\n";
+    }
   }
   os << "extern \"C\" void " << storageSymbol("read_batch", s.id)
      << "(svBit epoch";
-  for (int i = 0; i < count; ++i) {
-    os << ", unsigned long long index_" << i;
-    for (unsigned j = 0; j < words(s.entry.width); ++j)
-      os << ", unsigned long long *value_" << i << "_word_" << j;
+  for (auto item : llvm::enumerate(reads)) {
+    os << ", unsigned long long index_" << item.index();
+    for (unsigned j = 0;
+         j < words(storageMember(s.entry, item.value()->path).width); ++j)
+      os << ", unsigned long long *value_" << item.index() << "_word_" << j;
   }
   os << ") {\n";
-  for (int i = 0; i < count; ++i) {
-    os << "  const auto value_" << i << " = " << current << ".read(index_" << i
-       << ");\n";
-    for (unsigned j = 0; j < words(s.entry.width); ++j) {
+  for (auto item : llvm::enumerate(reads)) {
+    auto i = item.index();
+    auto width = storageMember(s.entry, item.value()->path).width;
+    os << "  const auto value_" << i << " = "
+       << access(*item.value(), "index_" + std::to_string(i)) << ";\n";
+    for (unsigned j = 0; j < words(width); ++j) {
       os << "  *value_" << i << "_word_" << j << " = value_" << i;
-      if (s.entry.width > 64)
+      if (width > 64)
         os << ".word(" << j << ")";
       os << ";\n";
     }

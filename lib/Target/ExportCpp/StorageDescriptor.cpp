@@ -253,9 +253,13 @@ public:
         require(result.values.count(valueId), "unresolved Storage operand");
         return valueId;
       };
-      if (op.kind == "ReadOp") {
+      if (op.kind == "ReadOp" || op.kind == "ReadFieldOp") {
         op.index = operand("index");
         op.results.push_back(id(get(item, "result")));
+        if (op.kind == "ReadFieldOp") {
+          op.path = path(get(item, "fieldPath"));
+          require(!op.path.empty(), "field reads must select a member");
+        }
       } else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
         op.guard = operand("guard");
         op.index = operand("index");
@@ -298,8 +302,8 @@ public:
         require(result.values.count(id), "unresolved Storage parameter");
       for (auto id : op.results)
         require(result.values.count(id), "unresolved Storage result");
-      if (op.kind != "ReadOp" && op.kind != "WriteOp" &&
-          op.kind != "WriteFieldOp")
+      if (op.kind != "ReadOp" && op.kind != "ReadFieldOp" &&
+          op.kind != "WriteOp" && op.kind != "WriteFieldOp")
         require(functions.count(op.function), "unresolved Storage function");
       if (!op.path.empty())
         require(llvm::any_of(result.entry.members,
@@ -327,10 +331,10 @@ public:
                 "Storage index must fit an unsigned word");
       };
       auto &member = storageMember(storage.entry, op.path);
-      if (op.kind == "ReadOp") {
+      if (op.kind == "ReadOp" || op.kind == "ReadFieldOp") {
         index();
         require(op.results.size() == 1 &&
-                    valueType(op.results.front()).type == storage.entry.type,
+                    valueType(op.results.front()).type == member.type,
                 "invalid Storage read result");
       } else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
         guard();

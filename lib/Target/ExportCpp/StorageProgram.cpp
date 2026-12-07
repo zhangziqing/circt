@@ -30,11 +30,11 @@ std::string circt::ExportCpp::storageLayoutContext(const StorageDescriptor &s) {
   };
   std::set<uint64_t> predicates;
   for (auto &op : s.operations) {
-    if (op.kind == "ReadOp")
+    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
       os << "\n  module StorageRead_" << s.id << "_" << op.id
          << " :\n    input argument_0 : " << s.entry.type
-         << "\n    output result : " << s.entry.type
-         << "\n    connect result, argument_0\n";
+         << "\n    output result : " << storageMember(s.entry, op.path).type
+         << "\n    connect result, argument_0" << op.path << "\n";
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
         op.kind == "CamWriteOp")
       write(std::to_string(op.id), storageMember(s.entry, op.path), "value",

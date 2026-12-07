@@ -52,6 +52,14 @@ int main() {
     for (unsigned i = 0; i < 72; ++i)
       for (unsigned bit = 0; bit < 150; ++bit)
         assert(((model.read(i).word(bit / 64) >> (bit % 64)) & 1) == reference[i][bit]);
+    for (unsigned i = 0; i < 72; ++i) {
+      const auto wide = model.readField<5, 138>(i);
+      for (unsigned bit = 0; bit < 138; ++bit)
+        assert(((wide.word(bit / 64) >> (bit % 64)) & 1) == reference[i][bit + 5]);
+      assert((model.readField<128, 1>(i) == reference[i][128]));
+      assert((model.readField<140, 10>(i) == (reference[i] >> 140).to_ullong()));
+    }
+    assert((!static_cast<bool>(model.readField<5, 138>(72))));
     assert(!static_cast<bool>(model.read(72)));
   }
   Layout::State<72> state;

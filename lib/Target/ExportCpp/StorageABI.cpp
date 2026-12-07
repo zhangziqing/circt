@@ -159,7 +159,13 @@ bool fromJSON(const json::Value &value, Bridge &bridge, json::Path path) {
 std::string readBridge(const Bridge &bridge, StringRef name) {
   const bool batch = bridge.kind == "batch";
   const unsigned count = batch ? bridge.count : 1;
-  auto symbol = storageSymbol(batch ? "read_batch" : "read", bridge.storage);
+  const bool field = bridge.kind == "read_field";
+  auto symbol = storageSymbol(batch   ? "read_batch"
+                              : field ? "read_field"
+                                      : "read",
+                              bridge.storage);
+  if (field)
+    symbol += "_" + std::to_string(bridge.op);
   std::string ports, args, locals, call = "epoch", outputs;
   if (!batch && bridge.width <= 64)
     return "module " + name.str() +
@@ -177,20 +183,22 @@ std::string readBridge(const Bridge &bridge, StringRef name) {
   } else
     args = "input bit epoch";
   for (unsigned i = 0; i < count; ++i) {
+    auto width =
+        batch && !bridge.results.empty() ? bridge.results[i] : bridge.width;
     auto index = batch ? "index_" + std::to_string(i) : "index";
     auto value = batch ? "value_" + std::to_string(i) : "value";
     ports += ", input [63:0] " + index + ", output logic [" +
-             std::to_string(bridge.width - 1) + ":0] " + value;
+             std::to_string(width - 1) + ":0] " + value;
     if (batch) {
       args += ", input longint unsigned " + index;
       call += ", " + index;
     }
     std::vector<std::string> names;
-    for (unsigned j = 0; j < words(bridge.width); ++j) {
+    for (unsigned j = 0; j < words(width); ++j) {
       auto bits = "bits_" + std::to_string(i) +
-                  (bridge.width > 64 && batch ? "_word_" + std::to_string(j)
-                   : !batch                   ? "_" + std::to_string(j)
-                                              : "");
+                  (width > 64 && batch ? "_word_" + std::to_string(j)
+                   : !batch            ? "_" + std::to_string(j)
+                                       : "");
       names.push_back(bits);
       args += ", output longint unsigned " + bits;
       locals += "  longint unsigned " + bits + ";\n";
@@ -340,12 +348,17 @@ circt::ExportCpp::storageBridge(const json::Value &request) {
   if (bridge.kind == "cycle")
     bridge.ports = orderCyclePorts(std::move(bridge.ports));
   std::string name, source;
-  if (bridge.kind == "read" || bridge.kind == "batch") {
-    if (!positive(bridge.width) ||
-        (bridge.kind == "batch" && !positive(bridge.count)))
+  if (bridge.kind == "read" || bridge.kind == "read_field" ||
+      bridge.kind == "batch") {
+    if ((bridge.results.empty() && !positive(bridge.width)) ||
+        (bridge.kind == "batch" &&
+         (!positive(bridge.count) ||
+          (!bridge.results.empty() &&
+           bridge.results.size() != unsigned(bridge.count)))) ||
+        (bridge.kind != "batch" && !positive(bridge.width)))
       return createStringError(inconvertibleErrorCode(),
                                "invalid Storage read bridge");
-    name = bridge.kind == "read"
+    name = bridge.kind != "batch"
                ? "StorageReadBridge_" + std::to_string(bridge.storage) + "_" +
                      std::to_string(bridge.op)
                : "StorageReadBatchBridge_" + std::to_string(bridge.storage);

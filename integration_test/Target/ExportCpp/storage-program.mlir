@@ -70,6 +70,31 @@ compile_model({**plain, "functions": None}, False)
 second = {**model, "id": identity(12)}
 assert compile_model([model, second]) == compile_model([second, model])
 assert json.loads(files["storage-0.json"]) == model
+def field_path(name):
+    return [{"$type": "IntentionModel.BundleField", "name": name}]
+
+field_shape = {"$type": "IntentionModel.BundleType", "fields": [
+    ["flag", scalar(1)], ["data", scalar(129)]]}
+field_layout = {"shape": field_shape, "totalWidth": 130,
+                "leaves": [{"path": field_path(name), "offset": offset,
+                            "width": width, "signed": False}
+                           for name, offset, width in [("flag", 0, 1), ("data", 1, 129)]],
+                "packing": "chisel-asUInt-lsb-first-v1"}
+field_model = {
+    **model, "id": identity(13), "entry": field_layout, "functions": [],
+    "initial": {"$type": "IntentionModel.FieldInitialState", "fields": [[
+        {"path": field_path("data"), "value": str((1 << 128) | 5)},
+        {"path": field_path("flag"), "value": "0"}]] * 4},
+    "values": [{"id": identity(i), "tpe": tpe} for i, tpe in enumerate(
+        [scalar(1), scalar(3), scalar(129), scalar(1), field_shape])],
+    "operations": [operation("ReadOp", 0, index=operand(1), result=identity(4)),
+                   operation("ReadFieldOp", 1, index=operand(1), fieldPath=field_path("data"), result=identity(2)),
+                   operation("ReadFieldOp", 2, index=operand(1), fieldPath=field_path("flag"), result=identity(3)),
+                   operation("WriteFieldOp", 3, guard=operand(0), index=operand(1),
+                             fieldPath=field_path("flag"), value=operand(0))]}
+compile_model({**field_model, "operations": [operation("ReadFieldOp", 0, index=operand(1),
+    fieldPath=[], result=identity(2))]}, False)
+files = compile_model([model, field_model])
 for name, source in files.items():
     path = directory / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,6 +111,14 @@ reply = subprocess.run([firtool, "--emit-cpp", "--cpp-storage-abi"],
 abi = json.loads(reply.stdout)
 assert [field["offset"] for field in abi["fields"]] == [0, 192, 384, 576]
 assert abi["words"] == 12
+for kind, fields in [("read_field", {"width": 129, "op": 1}),
+                     ("batch", {"count": 3, "results": [130, 129, 1]})]:
+    result = subprocess.run([firtool, "--emit-cpp", "--cpp-storage-abi"],
+                            input=json.dumps({"kind": kind, "storage": 13, **fields}),
+                            text=True, capture_output=True, check=True)
+    source = json.loads(result.stdout)["source"]
+    assert ("intention_storage_read_field_13_1" if kind == "read_field"
+            else "[128:0] value_1") in source
 cycle = {"kind": "cycle", "storage": 0, "ports": [
     {"name": "reset", "width": 1}, {"name": "guard_0", "width": 1},
     {"name": "index_0", "width": 3}, {"name": "value_0", "width": 129},
@@ -135,4 +168,16 @@ int main() {
   }
   intention_storage_cycle_0(0, 1, 1, 0, 100, 200, 0, 1, 7, 9, 1);
   assert((read(0, true) == std::array<std::uint64_t, 3>{5, 0, 1}));
+  intention_storage_cycle_13(0, 1, 0, 0, 0);
+  unsigned long long field[3]{}, full[3]{}, flag = 0;
+  intention_storage_read_field_13_1(0, 1, &field[0], &field[1], &field[2]);
+  assert(field[0] == 5 && field[1] == 0 && field[2] == 1);
+  assert(intention_storage_read_field_13_2(0, 1) == 0);
+  intention_storage_cycle_13(1, 0, 1, 0, 1);
+  intention_storage_read_batch_13(0, 0, &full[0], &full[1], &full[2],
+      0, &field[0], &field[1], &field[2], 0, &flag);
+  assert(full[0] == 11 && full[1] == 0 && full[2] == 2);
+  assert(field[0] == 5 && field[1] == 0 && field[2] == 1 && flag == 1);
+  intention_storage_read_field_13_1(7, 0, &field[0], &field[1], &field[2]);
+  assert(field[0] == 0 && field[1] == 0 && field[2] == 0);
 }
