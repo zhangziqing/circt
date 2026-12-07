@@ -21,6 +21,9 @@ namespace ExportCpp {
 /// Preserved Entry inputs also receive a callable using logical field access.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
+/// Generate a simulation bridge from logical port metadata.
+mlir::LogicalResult exportCppStorageABI(llvm::StringRef input, llvm::raw_ostream &os);
+
 /// Emit the shared layout and state for a Storage context.
 mlir::LogicalResult exportCppLayout(mlir::ModuleOp module,
                                     llvm::raw_ostream &os);

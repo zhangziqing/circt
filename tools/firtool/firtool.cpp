@@ -202,6 +202,9 @@ static cl::opt<bool>
     cppPredicate("cpp-predicate",
                  cl::desc("Generate a C++ predicate contract from Entry IR"),
                  cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool> cppStorageABI(
+    "cpp-storage-abi", cl::desc("Generate a Storage simulation bridge from JSON"),
+    cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool> cppStorageLayout(
     "cpp-storage-layout",
     cl::desc("Generate one shared layout from Storage context IR"),
@@ -323,6 +326,13 @@ static LogicalResult processBuffer(
     MLIRContext &context, firtool::FirtoolOptions &firtoolOptions,
     TimingScope &ts, llvm::SourceMgr &sourceMgr,
     std::optional<std::unique_ptr<llvm::ToolOutputFile>> &outputFile) {
+
+  if (cppStorageABI) {
+    if (outputFormat != OutputCpp || cppPredicate || cppStorageLayout || cppDisableFilter)
+      return emitError(UnknownLoc::get(&context), "Storage ABI requires --emit-cpp without other C++ modes");
+    return ExportCpp::exportCppStorageABI(
+        sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(), (*outputFile)->os());
+  }
 
   // Add the annotation file if one was explicitly specified.
   unsigned numAnnotationFiles = 0;
@@ -639,7 +649,8 @@ static LogicalResult executeFirtool(MLIRContext &context,
 
   // Figure out the input format if unspecified.
   if (inputFormat == InputUnspecified) {
-    if (StringRef(inputFilename).ends_with(".fir"))
+    if (cppStorageABI) inputFormat = InputFIRFile;
+    else if (StringRef(inputFilename).ends_with(".fir"))
       inputFormat = InputFIRFile;
     else if (StringRef(inputFilename).ends_with(".mlir") ||
              StringRef(inputFilename).ends_with(".mlirbc") ||
