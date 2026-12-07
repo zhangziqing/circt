@@ -60,6 +60,38 @@ static bool parseTag(const json::Value &value, std::string &result,
   return true;
 }
 
+static bool parseFieldPath(const json::Value &value, std::string &result,
+                           json::Path path) {
+  auto *steps = value.getAsArray();
+  if (!steps)
+    return invalid(path, "expected Storage field path array");
+  for (auto step : llvm::enumerate(*steps)) {
+    auto stepPath = path.index(step.index());
+    std::string kind;
+    if (!parseTag(step.value(), kind, stepPath))
+      return false;
+    json::ObjectMapper map(step.value(), stepPath);
+    if (!map)
+      return false;
+    if (kind == "BundleField") {
+      std::string name;
+      if (!map.map("name", name))
+        return false;
+      result += "." + name;
+    } else if (kind == "VecElement") {
+      int64_t index = 0;
+      if (!map.map("index", index))
+        return false;
+      if (index < 0)
+        return invalid(stepPath.field("index"),
+                       "expected nonnegative Storage integer");
+      result += "[" + std::to_string(index) + "]";
+    } else
+      return invalid(stepPath, "unknown Storage field step");
+  }
+  return true;
+}
+
 namespace {
 // Decode the existing versioned capture format. Missing or invalid input never
 // reaches emission; callbacks remain original FIRRTL rather than expressions in
@@ -112,16 +144,10 @@ public:
     return shortName.str();
   }
   std::string path(const json::Value &value) {
+    json::Path::Root path;
     std::string result;
-    for (auto &step : array(value)) {
-      auto kind = tag(step);
-      if (kind == "BundleField")
-        result += "." + text(get(step, "name"));
-      else if (kind == "VecElement")
-        result += "[" + std::to_string(number(get(step, "index"))) + "]";
-      else
-        require(false, "unknown Storage field step");
-    }
+    if (!parseFieldPath(value, result, path) && error.empty())
+      error = toString(path.getError());
     return result;
   }
   EntrySchema parseEntryShape(const json::Value &value) {
@@ -203,27 +229,57 @@ public:
     return true;
   }
   EntrySchema parseEntryLayout(const json::Value &value) {
-    auto result = parseEntryShape(get(value, "shape"));
-    require(number(get(value, "totalWidth")) == result.width &&
-                text(get(value, "packing")) == "chisel-asUInt-lsb-first-v1",
-            "inconsistent Storage layout");
-    auto &leaves = array(get(value, "leaves"));
-    unsigned index = 0;
-    for (auto &member : result.fields) {
-      require(index < leaves.size(), "missing Storage logical leaf");
-      if (index >= leaves.size())
-        break;
-      auto &leaf = leaves[index++];
-      require(path(get(leaf, "path")) == member.path &&
-                  number(get(leaf, "offset")) == member.offset &&
-                  number(get(leaf, "width")) == member.width,
-              "inconsistent Storage logical leaf");
-      require(get(leaf, "signed").getAsBoolean() ==
-                  std::optional<bool>(isa<firrtl::SIntType>(member.type)),
-              "inconsistent Storage signedness");
-    }
-    require(index == leaves.size(), "unexpected Storage logical leaf");
+    json::Path::Root path;
+    EntrySchema result;
+    if (!parseEntryLayout(value, result, path) && error.empty())
+      error = toString(path.getError());
     return result;
+  }
+  bool parseEntryLayout(const json::Value &value, EntrySchema &result,
+                        json::Path path) {
+    auto *shape = getField(value, "shape", path);
+    if (!shape || !parseEntryShape(*shape, result, path.field("shape")))
+      return false;
+    json::ObjectMapper map(value, path);
+    int64_t width = 0;
+    std::string packing;
+    if (!map || !map.map("totalWidth", width) || !map.map("packing", packing))
+      return false;
+    if (width != result.width)
+      return invalid(path.field("totalWidth"), "inconsistent Storage layout");
+    if (packing != "chisel-asUInt-lsb-first-v1")
+      return invalid(path.field("packing"), "inconsistent Storage layout");
+    auto *leaves = getArrayField(value, "leaves", path);
+    if (!leaves)
+      return false;
+    if (leaves->size() < result.fields.size())
+      return invalid(path.field("leaves"), "missing Storage logical leaf");
+    auto leavesPath = path.field("leaves");
+    for (auto member : llvm::enumerate(result.fields)) {
+      auto leafPath = leavesPath.index(member.index());
+      auto &leaf = (*leaves)[member.index()];
+      auto *selection = getField(leaf, "path", leafPath);
+      std::string selected;
+      if (!selection ||
+          !parseFieldPath(*selection, selected, leafPath.field("path")))
+        return false;
+      json::ObjectMapper leafMap(leaf, leafPath);
+      int64_t offset = 0, width = 0;
+      bool isSigned = false;
+      if (!leafMap || !leafMap.map("offset", offset) ||
+          !leafMap.map("width", width) || !leafMap.map("signed", isSigned))
+        return false;
+      auto &field = member.value();
+      if (selected != field.path || offset != field.offset ||
+          width != field.width)
+        return invalid(leafPath, "inconsistent Storage logical leaf");
+      if (isSigned != isa<firrtl::SIntType>(field.type))
+        return invalid(leafPath.field("signed"),
+                       "inconsistent Storage signedness");
+    }
+    if (leaves->size() > result.fields.size())
+      return invalid(leavesPath, "unexpected Storage logical leaf");
+    return true;
   }
   std::vector<uint64_t> operands(const json::Value &value, bool wrapped) {
     std::vector<uint64_t> result;
