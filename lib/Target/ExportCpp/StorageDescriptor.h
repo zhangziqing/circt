@@ -2,8 +2,8 @@
 #ifndef CIRCT_EXPORTCPP_STORAGE_DESCRIPTOR_H
 #define CIRCT_EXPORTCPP_STORAGE_DESCRIPTOR_H
 
-#include "circt/Target/ExportCpp.h"
 #include "Entry.h"
+#include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
@@ -47,8 +47,8 @@ struct StorageDescriptor {
 };
 
 llvm::Expected<std::vector<StorageDescriptor>>
-parseStorageDescriptors(const llvm::json::Value &input, mlir::MLIRContext &context, StorageImporter import);
-EntryField storageMember(const EntrySchema &shape,
-                                   llvm::StringRef path);
+parseStorageDescriptors(const llvm::json::Value &input,
+                        mlir::MLIRContext &context, StorageImporter import);
+EntryField storageMember(const EntrySchema &shape, llvm::StringRef path);
 } // namespace circt::ExportCpp
 #endif

@@ -18,7 +18,8 @@ namespace {
 // a second language. Decimal reset strings are retained without host rounding.
 class Reader {
 public:
-  Reader(MLIRContext &context, StorageImporter import) : import(import), context(context) {}
+  Reader(MLIRContext &context, StorageImporter import)
+      : import(import), context(context) {}
   StorageImporter import;
   MLIRContext &context;
   std::string error;
@@ -79,10 +80,14 @@ public:
     firrtl::FIRRTLBaseType type;
     if (kind == "UIntType" || kind == "SIntType") {
       auto width = number(get(value, "width"));
-      require(width > 0 && width <= std::numeric_limits<int>::max(), "invalid Storage width");
-      if (!error.empty()) return {};
-      type = kind == "UIntType" ? firrtl::FIRRTLBaseType(firrtl::UIntType::get(&context, width))
-                               : firrtl::FIRRTLBaseType(firrtl::SIntType::get(&context, width));
+      require(width > 0 && width <= std::numeric_limits<int>::max(),
+              "invalid Storage width");
+      if (!error.empty())
+        return {};
+      type =
+          kind == "UIntType"
+              ? firrtl::FIRRTLBaseType(firrtl::UIntType::get(&context, width))
+              : firrtl::FIRRTLBaseType(firrtl::SIntType::get(&context, width));
     } else if (kind == "BundleType") {
       llvm::SmallVector<firrtl::BundleType::BundleElement> fields;
       std::set<std::string> names;
@@ -90,13 +95,17 @@ public:
       for (auto &field : array(get(value, "fields"))) {
         auto &pair = array(field);
         require(pair.size() == 2, "invalid Storage bundle field");
-        if (pair.size() != 2) continue;
+        if (pair.size() != 2)
+          continue;
         auto name = text(pair[0]);
-        require(!name.empty() && names.insert(name).second, "duplicate or empty Storage field");
+        require(!name.empty() && names.insert(name).second,
+                "duplicate or empty Storage field");
         auto child = shape(pair[1]);
         width += child.width;
-        require(width <= std::numeric_limits<int>::max(), "Storage aggregate width overflow");
-        if (!error.empty()) return {};
+        require(width <= std::numeric_limits<int>::max(),
+                "Storage aggregate width overflow");
+        if (!error.empty())
+          return {};
         fields.push_back({StringAttr::get(&context, name), false, child.type});
       }
       require(!fields.empty(), "empty Storage aggregate");
@@ -105,12 +114,18 @@ public:
     } else if (kind == "VecType") {
       auto count = number(get(value, "size"));
       auto child = shape(get(value, "element"));
-      require(count > 0 && count <= std::numeric_limits<int>::max(), "invalid Storage vector size");
-      require(child.width && count * uint64_t(child.width) <= std::numeric_limits<int>::max(), "Storage aggregate width overflow");
-      if (!error.empty()) return {};
+      require(count > 0 && count <= std::numeric_limits<int>::max(),
+              "invalid Storage vector size");
+      require(child.width && count * uint64_t(child.width) <=
+                                 std::numeric_limits<int>::max(),
+              "Storage aggregate width overflow");
+      if (!error.empty())
+        return {};
       type = firrtl::FVectorType::get(child.type, count);
-    } else require(false, "unsupported Storage logical type");
-    if (!error.empty()) return {};
+    } else
+      require(false, "unsupported Storage logical type");
+    if (!error.empty())
+      return {};
     auto schema = EntrySchema::get(type);
     require(succeeded(schema), "invalid Storage logical type");
     return succeeded(schema) ? std::move(*schema) : EntrySchema{};
@@ -122,21 +137,19 @@ public:
             "inconsistent Storage layout");
     auto &leaves = array(get(value, "leaves"));
     unsigned index = 0;
-    for (auto &member : result.fields)
-      {
-        require(index < leaves.size(), "missing Storage logical leaf");
-        if (index >= leaves.size())
-          break;
-        auto &leaf = leaves[index++];
-        require(path(get(leaf, "path")) == member.path &&
-                    number(get(leaf, "offset")) == member.offset &&
-                    number(get(leaf, "width")) == member.width,
-                "inconsistent Storage logical leaf");
-        require(
-            get(leaf, "signed").getAsBoolean() ==
-                std::optional<bool>(isa<firrtl::SIntType>(member.type)),
-            "inconsistent Storage signedness");
-      }
+    for (auto &member : result.fields) {
+      require(index < leaves.size(), "missing Storage logical leaf");
+      if (index >= leaves.size())
+        break;
+      auto &leaf = leaves[index++];
+      require(path(get(leaf, "path")) == member.path &&
+                  number(get(leaf, "offset")) == member.offset &&
+                  number(get(leaf, "width")) == member.width,
+              "inconsistent Storage logical leaf");
+      require(get(leaf, "signed").getAsBoolean() ==
+                  std::optional<bool>(isa<firrtl::SIntType>(member.type)),
+              "inconsistent Storage signedness");
+    }
     require(index == leaves.size(), "unexpected Storage logical leaf");
     return result;
   }
@@ -187,22 +200,34 @@ public:
         require(bool(f.ir), "invalid captured Storage circuit");
         if (f.ir) {
           auto circuits = f.ir->getOps<firrtl::CircuitOp>();
-          require(llvm::hasSingleElement(circuits), "Storage callback requires one circuit");
+          require(llvm::hasSingleElement(circuits),
+                  "Storage callback requires one circuit");
           if (llvm::hasSingleElement(circuits)) {
             auto modules = (*circuits.begin()).getOps<firrtl::FModuleOp>();
-            require(llvm::hasSingleElement(modules), "Storage callback requires one module");
+            require(llvm::hasSingleElement(modules),
+                    "Storage callback requires one module");
             if (llvm::hasSingleElement(modules)) {
               auto function = *modules.begin();
-              require(function.getName() == f.module && function.getNumPorts() == f.inputs.size() + 1,
+              require(function.getName() == f.module &&
+                          function.getNumPorts() == f.inputs.size() + 1,
                       "invalid captured Storage ports");
               if (function.getNumPorts() == f.inputs.size() + 1) {
                 for (unsigned i = 0; i < f.inputs.size(); ++i)
-                  require(function.getPortDirection(i) == firrtl::Direction::In &&
+                  require(
+                      function.getPortDirection(i) == firrtl::Direction::In &&
                           (function.getPortType(i) == f.inputs[i].type ||
-                           (i != 0 && function.getPortType(i) == firrtl::UIntType::get(&context, f.inputs[i].width))), "invalid captured Storage input");
-                require(function.getPortDirection(f.inputs.size()) == firrtl::Direction::Out &&
-                        (function.getPortType(f.inputs.size()) == f.output.type ||
-                         function.getPortType(f.inputs.size()) == firrtl::UIntType::get(&context, f.output.width)), "invalid captured Storage output");
+                           (i != 0 && function.getPortType(i) ==
+                                          firrtl::UIntType::get(
+                                              &context, f.inputs[i].width))),
+                      "invalid captured Storage input");
+                require(
+                    function.getPortDirection(f.inputs.size()) ==
+                            firrtl::Direction::Out &&
+                        (function.getPortType(f.inputs.size()) ==
+                             f.output.type ||
+                         function.getPortType(f.inputs.size()) ==
+                             firrtl::UIntType::get(&context, f.output.width)),
+                    "invalid captured Storage output");
               }
             }
           }
@@ -222,9 +247,8 @@ public:
         std::set<std::string> paths;
         for (auto &field : array(entry)) {
           auto selected = path(get(field, "path"));
-          auto found = llvm::find_if(result.entry.fields, [&](auto &m) {
-            return m.path == selected;
-          });
+          auto found = llvm::find_if(
+              result.entry.fields, [&](auto &m) { return m.path == selected; });
           require(found != result.entry.fields.end() &&
                       paths.insert(selected).second,
                   "invalid Storage reset field");
@@ -396,7 +420,9 @@ public:
 } // namespace
 
 Expected<std::vector<StorageDescriptor>>
-circt::ExportCpp::parseStorageDescriptors(const json::Value &input, MLIRContext &context, StorageImporter import) {
+circt::ExportCpp::parseStorageDescriptors(const json::Value &input,
+                                          MLIRContext &context,
+                                          StorageImporter import) {
   Reader reader(context, import);
   std::vector<StorageDescriptor> result;
   std::set<uint64_t> ids;
@@ -416,7 +442,8 @@ circt::ExportCpp::parseStorageDescriptors(const json::Value &input, MLIRContext 
   llvm::sort(result, [](auto &a, auto &b) { return a.id < b.id; });
   return result;
 }
-EntryField circt::ExportCpp::storageMember(const EntrySchema &shape, StringRef path) {
+EntryField circt::ExportCpp::storageMember(const EntrySchema &shape,
+                                           StringRef path) {
   auto field = shape.member(path);
   assert(field && "validated Storage field");
   return *field;
