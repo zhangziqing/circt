@@ -166,7 +166,7 @@ public:
   StorageDescriptor descriptor(const json::Value &value) {
     StorageDescriptor result;
     auto version = number(get(value, "schemaVersion"));
-    require(version == 6 || version == 7,
+    require(version == 6 || version == 7 || version == 8,
             "unsupported Storage descriptor schema");
     result.id = id(get(value, "id"));
     auto entries = number(get(value, "entries"));
@@ -266,14 +266,25 @@ public:
         op.value = operand("value");
         if (op.kind == "WriteFieldOp")
           op.path = path(get(item, "fieldPath"));
-      } else if (op.kind == "UpdateOp" || op.kind == "ForeachOp") {
+      } else if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
+                 op.kind == "ForeachOp") {
         op.function = id(get(item, "transform"));
         if (version >= 7)
           op.parameters = operands(get(item, "params"), true);
-        if (op.kind == "UpdateOp")
+        if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp")
           op.guard = operand("guard");
         else
           op.results = operands(get(item, "results"), false);
+        if (op.kind == "UpdateFieldOp") {
+          require(version >= 8, "field updates require Storage schema 8");
+          op.readPath = path(get(item, "readFieldPath"));
+          op.path = path(get(item, "writeFieldPath"));
+          require(!op.path.empty(), "field updates must write a member");
+          require(llvm::any_of(
+                      result.entry.members,
+                      [&](auto &member) { return member.path == op.readPath; }),
+                  "invalid Storage update read domain");
+        }
       } else if (op.kind == "CamQueryOp" || op.kind == "CamWriteOp") {
         op.function = id(get(item, "predicate"));
         op.parameters = operands(get(item, "params"), true);
@@ -346,15 +357,18 @@ public:
                                [&](auto &f) { return f.id == op.function; });
         require(f->inputs.size() == op.parameters.size() + 1 &&
                     !f->inputs.empty() &&
-                    f->inputs.front().type == storage.entry.type,
+                    f->inputs.front().type ==
+                        (op.kind == "UpdateFieldOp"
+                             ? storageMember(storage.entry, op.readPath).type
+                             : storage.entry.type),
                 "invalid Storage callback signature");
         if (f->inputs.size() == op.parameters.size() + 1)
           for (unsigned i = 0; i < op.parameters.size(); ++i)
             require(f->inputs[i + 1].type == valueType(op.parameters[i]).type,
                     "invalid Storage callback parameter");
-        if (op.kind == "UpdateOp") {
+        if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp") {
           guard();
-          require(f->output.type == storage.entry.type,
+          require(f->output.type == member.type,
                   "invalid Storage update result");
         } else if (op.kind == "CamWriteOp") {
           guard();

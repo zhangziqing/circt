@@ -94,7 +94,29 @@ field_model = {
                              fieldPath=field_path("flag"), value=operand(0))]}
 compile_model({**field_model, "operations": [operation("ReadFieldOp", 0, index=operand(1),
     fieldPath=[], result=identity(2))]}, False)
-files = compile_model([model, field_model])
+field_function = """FIRRTL version 3.3.0
+circuit FieldTransform :
+  module FieldTransform :
+    input argument_0 : UInt<129>
+    input argument_1 : UInt<1>
+    output result : UInt<1>
+    connect result, xor(bits(argument_0, 128, 128), argument_1)
+"""
+field_update = operation("UpdateFieldOp", 1, guard=operand(0),
+    readFieldPath=field_path("data"), writeFieldPath=field_path("flag"),
+    transform=identity(1), params=[operand(3)])
+update_model = {**field_model, "schemaVersion": 8, "id": identity(14),
+    "functions": [{"id": identity(1), "module": "FieldTransform", "chirrtl": field_function,
+                   "inputs": [layout(129), layout(1)], "output": layout(1)}],
+    "operations": [operation("WriteFieldOp", 0, guard=operand(0), index=operand(1),
+                             fieldPath=field_path("data"), value=operand(2)), field_update]}
+for change in [{"writeFieldPath": []}, {"readFieldPath": []},
+               {"readFieldPath": field_path("missing")}, {"writeFieldPath": field_path("data")}]:
+    compile_model({**update_model, "operations": [update_model["operations"][0],
+        {**field_update, **change}]}, False)
+compile_model({**update_model, "schemaVersion": 7}, False)
+files = compile_model([model, field_model, update_model])
+assert "next.updateField<1, 129, 0, 1>" in files["storage_dpi.cpp"]
 for name, source in files.items():
     path = directory / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -180,4 +202,13 @@ int main() {
   assert(field[0] == 5 && field[1] == 0 && field[2] == 1 && flag == 1);
   intention_storage_read_field_13_1(7, 0, &field[0], &field[1], &field[2]);
   assert(field[0] == 0 && field[1] == 0 && field[2] == 0);
+  intention_storage_cycle_14(0, 1, 0, 0, 0, 0, 0, 0, 0);
+  // The update reads old data, even after a same-cycle data write to zero.
+  intention_storage_cycle_14(1, 0, 1, 0, 0, 0, 0, 1, 0);
+  assert((storage_14[0].readField<0, 1>(0) == 1));
+  assert(!static_cast<bool>(storage_14[0].readField<1, 129>(0)));
+  assert((storage_14[0].readField<0, 1>(1) == 1));
+  intention_storage_cycle_14(0, 0, 0, 0, 0, 0, 0, 1, 1);
+  assert((storage_14[1].readField<0, 1>(0) == 1));
+  assert((storage_14[1].readField<0, 1>(1) == 0));
 }

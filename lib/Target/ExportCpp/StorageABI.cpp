@@ -299,9 +299,11 @@ circt::ExportCpp::storageCyclePorts(const StorageDescriptor &storage) {
     }
   for (auto &op : storage.operations) {
     auto suffix = std::to_string(op.id);
-    if (op.kind == "UpdateOp" || op.kind == "CamWriteOp")
+    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
+        op.kind == "CamWriteOp")
       ports.push_back({"function_guard_" + suffix, 1});
-    if (op.kind == "CamWriteOp" || op.kind == "UpdateOp") {
+    if (op.kind == "CamWriteOp" || op.kind == "UpdateOp" ||
+        op.kind == "UpdateFieldOp") {
       for (unsigned i = 0; i < op.parameters.size(); ++i)
         ports.push_back(
             {"function_parameter_" + suffix + "_" + std::to_string(i),

@@ -108,12 +108,17 @@ void cycleFunction(raw_ostream &os, const StorageDescriptor &s) {
       os << "  next.write<" << field.offset << ", " << field.width << ">(guard_"
          << index << " != 0, index_" << index << ", value_" << index << ");\n";
       ++index;
-    } else if (op.kind == "UpdateOp" || op.kind == "CamWriteOp") {
+    } else if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
+               op.kind == "CamWriteOp") {
       auto suffix = std::to_string(op.id);
       os << "  next.";
       if (op.kind == "UpdateOp")
         os << "update(current, ";
-      else
+      else if (op.kind == "UpdateFieldOp") {
+        auto &read = storageMember(s.entry, op.readPath);
+        os << "updateField<" << read.offset << ", " << read.width << ", "
+           << field.offset << ", " << field.width << ">(current, ";
+      } else
         os << "camWrite<" << field.offset << ", " << field.width
            << ">(current, ";
       os << "function_guard_" << suffix << " != 0, ";

@@ -36,9 +36,16 @@ std::string circt::ExportCpp::storageLayoutContext(const StorageDescriptor &s) {
          << "\n    output result : " << storageMember(s.entry, op.path).type
          << "\n    connect result, argument_0" << op.path << "\n";
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
-        op.kind == "CamWriteOp")
+        op.kind == "CamWriteOp" || op.kind == "UpdateFieldOp")
       write(std::to_string(op.id), storageMember(s.entry, op.path), "value",
             true);
+    if (op.kind == "UpdateFieldOp" && !op.readPath.empty()) {
+      auto &read = storageMember(s.entry, op.readPath);
+      os << "\n  module StorageRead_" << s.id << "_update_" << op.id
+         << " :\n    input argument_0 : " << s.entry.type
+         << "\n    output result : " << read.type
+         << "\n    connect result, argument_0" << read.path << "\n";
+    }
     if (op.kind == "CamWriteOp" || op.kind == "CamQueryOp")
       predicates.insert(op.function);
   }
@@ -50,6 +57,10 @@ std::string circt::ExportCpp::storageLayoutContext(const StorageDescriptor &s) {
     write("reset_" + std::to_string(reset++), r.field, bits, false);
   }
   for (auto &f : s.functions) {
+    // A field-domain callback is compiled independently. Its declared read and
+    // write ranges above provide conservative sites for the shared layout.
+    if (f.inputs.empty() || f.inputs.front().type != s.entry.type)
+      continue;
     SmallVector<StringRef> lines;
     StringRef(f.body).split(lines, '\n');
     bool module = false;

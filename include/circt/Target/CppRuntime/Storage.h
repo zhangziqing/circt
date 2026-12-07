@@ -60,6 +60,40 @@ public:
 
 private:
   State state_{};
+  template <unsigned Offset, unsigned FieldWidth>
+  struct FieldView {
+    const StorageModelWithLayoutImpl &current;
+    static constexpr std::size_t firstField() {
+      for (std::size_t i = 0; i < sizeof...(FieldWidths); ++i)
+        if (Layout::offsets[i] == Offset)
+          return i;
+      return sizeof...(FieldWidths);
+    }
+    static_assert(firstField() < sizeof...(FieldWidths),
+                  "read domain must start at a logical field boundary");
+    template <std::size_t Field>
+    static constexpr std::size_t storageField() {
+      constexpr auto index = firstField() + Field;
+      constexpr unsigned widths[]{FieldWidths...};
+      static_assert(index < sizeof...(FieldWidths),
+                    "invalid read-domain field");
+      static_assert(Layout::offsets[index] + widths[index] <=
+                        Offset + FieldWidth,
+                    "field exceeds the declared read domain");
+      return index;
+    }
+    auto read(std::size_t index) const {
+      return current.template readField<Offset, FieldWidth>(index);
+    }
+    template <std::size_t Field>
+    auto field(std::size_t index) const {
+      return current.template field<storageField<Field>()>(index);
+    }
+    template <std::size_t Field>
+    const auto &column() const {
+      return current.template column<storageField<Field>()>();
+    }
+  };
   template <std::size_t... Field>
   Value gather(std::size_t index, std::index_sequence<Field...>) const {
     if constexpr (Width <= 64)
@@ -249,6 +283,18 @@ public:
       return;
     for (std::size_t i = 0; i < Entries; ++i)
       write<0, Width>(true, i, current.invoke(function, i, parameters...));
+  }
+  template <unsigned ReadOffset, unsigned ReadWidth, unsigned WriteOffset,
+            unsigned WriteWidth, class Function, class... Parameters>
+  void updateField(const StorageModelWithLayoutImpl &current, bool enabled,
+                   Function function, Parameters... parameters) {
+    static_assert(ReadWidth > 0 && ReadOffset + ReadWidth <= Width,
+                  "invalid update read range");
+    if (!enabled)
+      return;
+    const FieldView<ReadOffset, ReadWidth> view{current};
+    for (std::size_t i = 0; i < Entries; ++i)
+      write<WriteOffset, WriteWidth>(true, i, function(view, i, parameters...));
   }
   template <class Predicate, class... Parameters>
   bool camAny(Predicate predicate, Parameters... parameters) const {

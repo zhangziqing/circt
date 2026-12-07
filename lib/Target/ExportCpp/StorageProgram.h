@@ -29,7 +29,7 @@ struct StorageFunction {
 };
 struct StorageOperation {
   uint64_t id = 0, function = 0, guard = 0, index = 0, value = 0;
-  std::string kind, query, path;
+  std::string kind, query, path, readPath;
   unsigned maxHits = 0;
   std::vector<uint64_t> parameters, results;
 };
