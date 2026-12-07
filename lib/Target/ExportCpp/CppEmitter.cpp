@@ -907,7 +907,7 @@ std::string circt::ExportCpp::intentionExecutionCpp(
   for (auto item : llvm::enumerate(models)) {
     const auto &s = item.value();
     const auto &bridges = interfaces[item.index()];
-    os << "using Model_" << s.id << " = intention::StorageModelWithLayout<"
+    os << "using Model_" << s.id << " = intention::IntentionModelWithLayout<"
        << s.entries << ", layout_Storage_" << s.id << ">;\n"
        << "static std::array<Model_" << s.id << ", 2> storage_" << s.id
        << ";\n";

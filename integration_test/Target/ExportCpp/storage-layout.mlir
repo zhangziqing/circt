@@ -24,7 +24,7 @@ using Layout = layout_Storage_0;
 static_assert(Layout::groups[3] == Layout::groups[4]);
 static_assert(Layout::groups[1] != Layout::groups[2]);
 int main() {
-  using Model = intention::StorageModelWithLayout<72, Layout>;
+  using Model = intention::IntentionModelWithLayout<72, Layout>;
   static_assert(sizeof(Model) == sizeof(Model::State));
   Model model;
   std::array<std::bitset<150>, 72> reference{};
