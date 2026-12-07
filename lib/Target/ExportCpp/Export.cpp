@@ -218,13 +218,8 @@ compileStoragePrograms(ArrayRef<StorageDescriptor> models,
     for (auto &op : s.operations)
       if (op.kind == "CamWriteOp" || op.kind == "CamQueryOp")
         predicates.insert(op.function);
-    for (auto &f : s.functions) {
-      auto inserted = functions.emplace(f.id, &f);
-      if (!inserted.second && (inserted.first->second->module != f.module ||
-                               inserted.first->second->body != f.body))
-        return createStringError(inconvertibleErrorCode(),
-                                 "conflicting global Storage function");
-    }
+    for (auto &f : s.functions)
+      functions.emplace(f.id, &f);
     auto analysis = analyzeStorage(s);
     if (failed(analysis))
       return createStringError(inconvertibleErrorCode(),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "StorageDescriptor.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
+#include "mlir/IR/OperationSupport.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
@@ -437,6 +438,26 @@ circt::ExportCpp::parseStorageDescriptors(const json::Value &input,
       add(value);
   else
     add(input);
+  if (!reader.error.empty())
+    return createStringError(inconvertibleErrorCode(), reader.error);
+  std::map<uint64_t, const StorageFunction *> functions;
+  for (auto &storage : result)
+    for (auto &function : storage.functions) {
+      auto inserted = functions.emplace(function.id, &function);
+      if (inserted.second)
+        continue;
+      const auto &previous = *inserted.first->second;
+      bool compatible = previous.module == function.module &&
+                        previous.output.type == function.output.type &&
+                        previous.inputs.size() == function.inputs.size();
+      if (compatible)
+        for (auto pair : llvm::zip(previous.inputs, function.inputs))
+          compatible &= std::get<0>(pair).type == std::get<1>(pair).type;
+      reader.require(compatible && OperationEquivalence::isEquivalentTo(
+                                       *previous.ir, *function.ir,
+                                       OperationEquivalence::IgnoreLocations),
+                     "conflicting global Storage function");
+    }
   if (!reader.error.empty())
     return createStringError(inconvertibleErrorCode(), reader.error);
   llvm::sort(result, [](auto &a, auto &b) { return a.id < b.id; });
