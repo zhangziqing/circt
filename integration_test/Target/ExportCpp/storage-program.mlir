@@ -63,6 +63,10 @@ def compile_model(value, success=True):
 
 files = compile_model(model)
 assert files == compile_model([model])
+plain = {**model, "operations": [model["operations"][0]], "functions": []}
+without_functions = {key: value for key, value in plain.items() if key != "functions"}
+assert "storage_functions.hpp" not in compile_model(without_functions)
+compile_model({**plain, "functions": None}, False)
 second = {**model, "id": identity(12)}
 assert compile_model([model, second]) == compile_model([second, model])
 assert json.loads(files["storage-0.json"]) == model

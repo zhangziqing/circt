@@ -185,7 +185,11 @@ public:
               .second,
           "duplicate Storage value");
     std::set<uint64_t> functions;
-    for (auto &item : array(get(value, "functions"))) {
+    // Scala's serializer omits the default empty function list.
+    const json::Value emptyFunctions(json::Array{});
+    auto *object = value.getAsObject();
+    auto *functionList = object ? object->get("functions") : nullptr;
+    for (auto &item : array(functionList ? *functionList : emptyFunctions)) {
       StorageFunction f;
       f.id = id(get(item, "id"));
       f.module = text(get(item, "module"));
