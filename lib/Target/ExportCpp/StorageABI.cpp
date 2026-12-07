@@ -246,13 +246,14 @@ circt::ExportCpp::storageCyclePorts(const StorageDescriptor &storage) {
     auto suffix = std::to_string(op.id);
     if (op.kind == "UpdateOp" || op.kind == "CamWriteOp")
       ports.push_back({"function_guard_" + suffix, 1});
-    if (op.kind == "CamWriteOp") {
+    if (op.kind == "CamWriteOp" || op.kind == "UpdateOp") {
       for (unsigned i = 0; i < op.parameters.size(); ++i)
         ports.push_back(
             {"function_parameter_" + suffix + "_" + std::to_string(i),
              storage.values.at(op.parameters[i]).width});
-      ports.push_back(
-          {"function_value_" + suffix, storage.values.at(op.value).width});
+      if (op.kind == "CamWriteOp")
+        ports.push_back(
+            {"function_value_" + suffix, storage.values.at(op.value).width});
     }
   }
   return ports;

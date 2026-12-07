@@ -50,6 +50,8 @@ struct StorageDescriptor {
 
 llvm::Expected<std::vector<StorageDescriptor>>
 parseStorageDescriptors(const llvm::json::Value &input);
+std::string storageQueryCpp(const StorageDescriptor &storage, const StorageOperation &operation);
+std::string storageExecutionCpp(llvm::ArrayRef<StorageDescriptor> models);
 std::string storageLayoutContext(const StorageDescriptor &storage);
 llvm::Expected<llvm::json::Object>
 compileStoragePrograms(llvm::ArrayRef<StorageDescriptor> models, StorageCompiler compile);

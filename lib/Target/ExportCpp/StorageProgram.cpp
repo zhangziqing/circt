@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "StorageProgram.h"
+#include "Emitter.h"
 #include "StorageABI.h"
 #include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/STLExtras.h"
@@ -116,6 +117,15 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
   }
   if (!functions.empty())
     files["storage_functions.hpp"] = std::move(header);
+  files["storage_dpi.cpp"] = storageExecutionCpp(models);
+  std::string runtime;
+  raw_string_ostream runtimeStream(runtime);
+  emitBitsRuntime(runtimeStream);
+  static constexpr const char storageRuntime[] =
+#include "StorageRuntime.inc"
+      ;
+  runtimeStream << storageRuntime;
+  files["storage.hpp"] = std::move(runtime);
   return std::move(files);
 }
 

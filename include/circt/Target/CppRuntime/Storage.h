@@ -205,13 +205,13 @@ public:
       return false;
     });
   }
-  template <class Function>
+  template <class Function, class... Parameters>
   void update(const StorageModelWithLayoutImpl &current, bool enabled,
-              Function function) {
+              Function function, Parameters... parameters) {
     if (!enabled)
       return;
     for (std::size_t i = 0; i < Entries; ++i)
-      write<0, Width>(true, i, current.invoke(function, i));
+      write<0, Width>(true, i, current.invoke(function, i, parameters...));
   }
   template <class Predicate, class... Parameters>
   bool camAny(Predicate predicate, Parameters... parameters) const {
