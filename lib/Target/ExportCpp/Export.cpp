@@ -12,6 +12,7 @@
 #include "llvm/ADT/StringExtras.h"
 
 using namespace circt;
+using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
 
@@ -197,8 +198,6 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
                      planStorageLayout(*analysis), os);
 }
 
-using namespace llvm;
-using namespace circt::ExportCpp;
 
 Expected<json::Object>
 circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,

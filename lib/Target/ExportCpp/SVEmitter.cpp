@@ -3,9 +3,6 @@
 #include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/Support/FormatVariadic.h"
-#include <limits>
-#include <set>
 #include <tuple>
 
 using namespace llvm;
@@ -43,7 +40,7 @@ std::string svValues(ArrayRef<StoragePort> ports) {
 std::string readBridge(const StorageBridge &bridge, StringRef name) {
   const bool batch = bridge.kind == "batch";
   const unsigned count = batch ? bridge.count : 1;
-  auto symbol = storageSymbol(batch ? "read_batch" : "read", bridge.storage);
+  const auto &symbol = bridge.symbol;
   std::string ports, locals, call = "epoch", outputs;
   if (!batch && bridge.width <= 64)
     return "module " + name.str() +
@@ -86,8 +83,7 @@ std::string readBridge(const StorageBridge &bridge, StringRef name) {
 std::string queryBridge(const StorageBridge &bridge, StringRef name) {
   const auto &packing = bridge.packing;
   auto &params = bridge.ports;
-  auto symbol =
-      storageSymbol("query", bridge.storage) + "_" + std::to_string(bridge.op);
+  const auto &symbol = bridge.symbol;
   std::string ports, locals,
                              call = svValues(params), outputs, zeros;
   for (auto &port : params)
@@ -114,7 +110,7 @@ std::string queryBridge(const StorageBridge &bridge, StringRef name) {
          "      overflow = 0;\n    end\n  end\nendmodule\n";
 }
 std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
-  auto symbol = storageSymbol("cycle", bridge.storage);
+  const auto &symbol = bridge.symbol;
   std::string ports;
   for (auto &port : ArrayRef<StoragePort>(bridge.ports).drop_front())
     ports +=

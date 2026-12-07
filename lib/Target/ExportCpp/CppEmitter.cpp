@@ -31,6 +31,7 @@
 #include <string>
 
 using namespace circt;
+using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
 
@@ -620,8 +621,6 @@ LogicalResult ExportCpp::emitFunction(hw::HWModuleOp module,
   return FunctionEmitter(module, os, entry, requiresBits(module)).run();
 }
 
-using namespace circt;
-using namespace mlir;
 namespace {
 std::string member(StringRef name) {
   std::string result = "f_";
@@ -783,8 +782,6 @@ LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
   return success();
 }
 
-using namespace llvm;
-using namespace circt::ExportCpp;
 namespace {
 unsigned words(unsigned width) { return (width + 63) / 64; }
 std::string constant(unsigned width, StringRef decimal) {
@@ -915,8 +912,6 @@ circt::ExportCpp::storageExecutionCpp(ArrayRef<StorageDescriptor> models, ArrayR
   return result;
 }
 
-using namespace llvm;
-using namespace circt::ExportCpp;
 
 std::string circt::ExportCpp::storageQueryCpp(const StorageDescriptor &s,
                                               const StorageOperation &op, const StorageBridge &bridge) {
@@ -1031,9 +1026,6 @@ LayoutPlan ExportCpp::planStorageLayout(const StorageAnalysis &analysis) {
   return plan;
 }
 
-using namespace circt;
-using namespace mlir;
-using namespace circt::ExportCpp;
 
 namespace {
 // Only complete, representable conjunctive factors may be discharged. In

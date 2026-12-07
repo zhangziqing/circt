@@ -15,8 +15,6 @@ namespace circt::hw {
 class HWModuleOp;
 }
 namespace circt::ExportCpp {
-struct EntrySchema;
-struct LayoutPlan;
 
 struct StoragePort {
   std::string name;
