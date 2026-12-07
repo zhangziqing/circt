@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "StorageAnalysis.h"
+#include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "llvm/ADT/STLExtras.h"
 #include <optional>
 
 using namespace circt;
+using namespace circt::ExportCpp;
 using namespace mlir;
 namespace {
 using Range = std::pair<unsigned, unsigned>;
@@ -169,3 +171,68 @@ int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group, const StorageAnal
   result += width <= 8 ? 1 : width <= 16 ? 2 : width <= 32 ? 4 : words * 8;
   return result;
 }
+
+PredicateAnalysis::PredicateAnalysis(Value entry, const EntrySchema &schema)
+      : entry(entry) {
+    for (const auto &field : schema.fields)
+      if (field.width == 1)
+        eligibleBits.insert(field.offset);
+  }
+bool PredicateAnalysis::dependsOnEntry(Value value) {
+    if (value == entry)
+      return true;
+    if (auto found = dependencies.find(value); found != dependencies.end())
+      return found->second;
+    bool depends = false;
+    if (auto *op = value.getDefiningOp())
+      for (Value operand : op->getOperands())
+        depends |= dependsOnEntry(operand);
+    dependencies[value] = depends;
+    return depends;
+  }
+std::optional<unsigned> PredicateAnalysis::entryBit(Value value, unsigned bit) {
+    if (value == entry)
+      return bit;
+    auto *op = value.getDefiningOp();
+    if (!op)
+      return std::nullopt;
+    if (op->getName().getStringRef() == "comb.extract")
+      return entryBit(op->getOperand(0),
+                      bit + op->getAttrOfType<IntegerAttr>("lowBit").getInt());
+    if (op->getName().getStringRef() == "comb.concat") {
+      for (Value operand : llvm::reverse(op->getOperands())) {
+        unsigned width = cast<IntegerType>(operand.getType()).getWidth();
+        if (bit < width)
+          return entryBit(operand, bit);
+        bit -= width;
+      }
+    }
+    return std::nullopt;
+  }
+bool PredicateAnalysis::representable(Value value) {
+    if (!value.getType().isInteger(1))
+      return false;
+    if (!dependsOnEntry(value))
+      return true;
+    if (auto bit = entryBit(value))
+      return eligibleBits.count(*bit);
+    auto *op = value.getDefiningOp();
+    if (!op)
+      return false;
+    auto name = op->getName().getStringRef();
+    if (name != "comb.and" && name != "comb.or" && name != "comb.xor" &&
+        name != "comb.mux")
+      return false;
+    return llvm::all_of(op->getOperands(),
+                        [&](Value v) { return representable(v); });
+  }
+void PredicateAnalysis::collect(Value value) {
+    if (representable(value)) {
+      factors.push_back(value);
+      return;
+    }
+    auto *op = value.getDefiningOp();
+    if (op && op->getName().getStringRef() == "comb.and")
+      for (Value operand : op->getOperands())
+        collect(operand);
+  }

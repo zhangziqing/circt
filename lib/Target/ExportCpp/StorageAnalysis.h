@@ -3,8 +3,26 @@
 #define CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
 #include "Entry.h"
 #include <set>
+#include <optional>
+#include "llvm/ADT/DenseMap.h"
 
 namespace circt::ExportCpp {
+// Only complete representable conjunctive factors may be discharged.
+class PredicateAnalysis {
+public:
+  PredicateAnalysis(mlir::Value entry, const EntrySchema &schema);
+  bool dependsOnEntry(mlir::Value value);
+  std::optional<unsigned> entryBit(mlir::Value value, unsigned bit = 0);
+  bool representable(mlir::Value value);
+  void collect(mlir::Value value);
+  llvm::SmallVector<mlir::Value> factors;
+protected:
+  std::set<unsigned> eligibleBits;
+private:
+  mlir::Value entry;
+  llvm::DenseMap<mlir::Value, bool> dependencies;
+};
+
 struct FieldAccess {
   std::set<unsigned> reads, writes, computes;
   bool uncertain = false;

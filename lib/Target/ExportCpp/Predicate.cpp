@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Emitter.h"
+#include "StorageAnalysis.h"
 #include "Entry.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
@@ -25,72 +26,10 @@ using namespace circt::ExportCpp;
 namespace {
 // Only complete, representable conjunctive factors may be discharged. In
 // particular, an Entry bit inside a mixed OR is not a necessary condition.
-class PredicateAnalysis {
+class PredicateEmitter : public PredicateAnalysis {
 public:
-  PredicateAnalysis(Value entry, const EntrySchema &schema)
-      : entry(entry), schema(schema) {
-    for (const auto &field : schema.fields)
-      if (field.width == 1)
-        eligibleBits.insert(field.offset);
-  }
-  bool dependsOnEntry(Value value) {
-    if (value == entry)
-      return true;
-    if (auto found = dependencies.find(value); found != dependencies.end())
-      return found->second;
-    bool depends = false;
-    if (auto *op = value.getDefiningOp())
-      for (Value operand : op->getOperands())
-        depends |= dependsOnEntry(operand);
-    dependencies[value] = depends;
-    return depends;
-  }
-  std::optional<unsigned> entryBit(Value value, unsigned bit = 0) {
-    if (value == entry)
-      return bit;
-    auto *op = value.getDefiningOp();
-    if (!op)
-      return std::nullopt;
-    if (op->getName().getStringRef() == "comb.extract")
-      return entryBit(op->getOperand(0),
-                      bit + op->getAttrOfType<IntegerAttr>("lowBit").getInt());
-    if (op->getName().getStringRef() == "comb.concat") {
-      for (Value operand : llvm::reverse(op->getOperands())) {
-        unsigned width = cast<IntegerType>(operand.getType()).getWidth();
-        if (bit < width)
-          return entryBit(operand, bit);
-        bit -= width;
-      }
-    }
-    return std::nullopt;
-  }
-  bool representable(Value value) {
-    if (!value.getType().isInteger(1))
-      return false;
-    if (!dependsOnEntry(value))
-      return true;
-    if (auto bit = entryBit(value))
-      return eligibleBits.count(*bit);
-    auto *op = value.getDefiningOp();
-    if (!op)
-      return false;
-    auto name = op->getName().getStringRef();
-    if (name != "comb.and" && name != "comb.or" && name != "comb.xor" &&
-        name != "comb.mux")
-      return false;
-    return llvm::all_of(op->getOperands(),
-                        [&](Value v) { return representable(v); });
-  }
-  void collect(Value value) {
-    if (representable(value)) {
-      factors.push_back(value);
-      return;
-    }
-    auto *op = value.getDefiningOp();
-    if (op && op->getName().getStringRef() == "comb.and")
-      for (Value operand : op->getOperands())
-        collect(operand);
-  }
+  PredicateEmitter(Value entry, const EntrySchema &schema)
+      : PredicateAnalysis(entry, schema), schema(schema) {}
   std::string expression(Value value) {
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
       for (auto field : llvm::enumerate(schema.fields))
@@ -128,13 +67,10 @@ public:
     }
     return result + ")";
   }
-  llvm::SmallVector<Value> factors, queries;
+  llvm::SmallVector<Value> queries;
 
 private:
-  Value entry;
   const EntrySchema &schema;
-  std::set<unsigned> eligibleBits;
-  llvm::DenseMap<Value, bool> dependencies;
 };
 
 LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
@@ -195,7 +131,7 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
         "predicate Entry type does not match its packed port");
   std::string generated = originalOS.str();
   llvm::raw_string_ostream generatedOS(generated);
-  PredicateAnalysis analysis(body.getArgument(0), *entry);
+  PredicateEmitter analysis(body.getArgument(0), *entry);
   // Avoid reserved C++ identifiers when helper suffixes follow an underscore.
   if (!disableFilter && !hwModule.getName().endswith("_"))
     analysis.collect(result);
