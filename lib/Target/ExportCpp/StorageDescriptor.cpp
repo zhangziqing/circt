@@ -602,85 +602,116 @@ public:
               "invalid Storage operation order");
       result.operations.push_back(std::move(op));
     }
-    if (error.empty())
-      validate(result);
+    if (error.empty()) {
+      json::Path::Root path;
+      if (!validateStorageDescriptor(result, path))
+        error = toString(path.getError());
+    }
     return result;
   }
-  void validate(const StorageDescriptor &storage) {
-    llvm::DenseSet<uint64_t> results;
-    for (auto &op : storage.operations) {
-      auto valueType = [&](uint64_t id) -> const EntrySchema & {
-        return storage.values.at(id);
-      };
-      auto guard = [&] {
-        require(valueType(op.guard).type == firrtl::UIntType::get(&context, 1),
-                "Storage guard must be one bit");
-      };
-      auto index = [&] {
-        require(isa<firrtl::UIntType>(valueType(op.index).type) &&
-                    valueType(op.index).width <= 64,
-                "Storage index must fit an unsigned word");
-      };
-      auto member = storageMember(storage.entry, op.path);
-      if (op.kind == "ReadOp") {
-        index();
-        require(op.results.size() == 1 &&
-                    valueType(op.results.front()).type == storage.entry.type,
-                "invalid Storage read result");
-      } else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
-        guard();
-        index();
-        require(valueType(op.value).type == member.type,
-                "invalid Storage write value");
-      } else {
-        auto f = llvm::find_if(storage.functions,
-                               [&](auto &f) { return f.id == op.function; });
-        require(f->inputs.size() == op.parameters.size() + 1 &&
-                    !f->inputs.empty() &&
-                    f->inputs.front().type == storage.entry.type,
-                "invalid Storage callback signature");
-        if (f->inputs.size() == op.parameters.size() + 1)
-          for (unsigned i = 0; i < op.parameters.size(); ++i)
-            require(f->inputs[i + 1].type == valueType(op.parameters[i]).type,
-                    "invalid Storage callback parameter");
-        if (op.kind == "UpdateOp") {
-          guard();
-          require(f->output.type == storage.entry.type,
-                  "invalid Storage update result");
-        } else if (op.kind == "CamWriteOp") {
-          guard();
-          require(f->output.type == firrtl::UIntType::get(&context, 1) &&
-                      valueType(op.value).type == member.type,
-                  "invalid Storage CAM write");
-        } else {
-          unsigned count = storage.entries;
-          if (op.kind == "CamQueryOp") {
-            require(f->output.type == firrtl::UIntType::get(&context, 1),
-                    "invalid Storage predicate result");
-            if (op.query == "AnyMatch")
-              count = 1;
-            if (op.query == "ReadMatches")
-              count = op.maxHits * 2;
-          }
-          require(op.results.size() == count,
-                  "invalid Storage query result count");
-          for (unsigned i = 0; i < op.results.size(); ++i) {
-            auto expected = f->output.width;
-            if (op.kind == "CamQueryOp") {
-              if (op.query == "ReadMatches")
-                expected = i % 2 ? 1 : storage.entry.width;
-              else
-                expected =
-                    op.query == "HitIndices" ? Log2_64(storage.entries) + 1 : 1;
-            }
-            require(valueType(op.results[i]).width == expected,
-                    "invalid Storage query result width");
-          }
-        }
-      }
-      for (auto id : op.results)
-        require(results.insert(id).second, "multiply defined Storage result");
+  bool validateOperation(const StorageDescriptor &storage,
+                         const StorageOperation &op, json::Path path) {
+    auto valueType = [&](uint64_t id) -> const EntrySchema & {
+      return storage.values.at(id);
+    };
+    auto guard = [&] {
+      if (valueType(op.guard).type != firrtl::UIntType::get(&context, 1))
+        return invalid(path.field("guard"), "Storage guard must be one bit");
+      return true;
+    };
+    auto index = [&] {
+      if (!isa<firrtl::UIntType>(valueType(op.index).type) ||
+          valueType(op.index).width > 64)
+        return invalid(path.field("index"),
+                       "Storage index must fit an unsigned word");
+      return true;
+    };
+    if (op.kind == "ReadOp") {
+      if (!index())
+        return false;
+      if (op.results.size() != 1 ||
+          valueType(op.results.front()).type != storage.entry.type)
+        return invalid(path.field("result"), "invalid Storage read result");
+      return true;
     }
+    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
+      if (!guard() || !index())
+        return false;
+      if (valueType(op.value).type !=
+          storageMember(storage.entry, op.path).type)
+        return invalid(path.field("value"), "invalid Storage write value");
+      return true;
+    }
+    auto &function =
+        *llvm::find_if(storage.functions, [&](const auto &function) {
+          return function.id == op.function;
+        });
+    if (function.inputs.size() != op.parameters.size() + 1 ||
+        function.inputs.empty() ||
+        function.inputs.front().type != storage.entry.type)
+      return invalid(path, "invalid Storage callback signature");
+    auto paramsPath = path.field("params");
+    for (auto parameter : llvm::enumerate(op.parameters))
+      if (function.inputs[parameter.index() + 1].type !=
+          valueType(parameter.value()).type)
+        return invalid(paramsPath.index(parameter.index()),
+                       "invalid Storage callback parameter");
+    if (op.kind == "UpdateOp") {
+      if (!guard())
+        return false;
+      if (function.output.type != storage.entry.type)
+        return invalid(path, "invalid Storage update result");
+      return true;
+    }
+    if (op.kind == "CamWriteOp") {
+      if (!guard())
+        return false;
+      if (function.output.type != firrtl::UIntType::get(&context, 1) ||
+          valueType(op.value).type !=
+              storageMember(storage.entry, op.path).type)
+        return invalid(path, "invalid Storage CAM write");
+      return true;
+    }
+    unsigned count = storage.entries;
+    if (op.kind == "CamQueryOp") {
+      if (function.output.type != firrtl::UIntType::get(&context, 1))
+        return invalid(path, "invalid Storage predicate result");
+      if (op.query == "AnyMatch")
+        count = 1;
+      if (op.query == "ReadMatches")
+        count = op.maxHits * 2;
+    }
+    auto resultsPath = path.field("results");
+    if (op.results.size() != count)
+      return invalid(resultsPath, "invalid Storage query result count");
+    for (auto result : llvm::enumerate(op.results)) {
+      auto expected = function.output.width;
+      if (op.kind == "CamQueryOp") {
+        if (op.query == "ReadMatches")
+          expected = result.index() % 2 ? 1 : storage.entry.width;
+        else
+          expected =
+              op.query == "HitIndices" ? Log2_64(storage.entries) + 1 : 1;
+      }
+      if (valueType(result.value()).width != expected)
+        return invalid(resultsPath.index(result.index()),
+                       "invalid Storage query result width");
+    }
+    return true;
+  }
+  bool validateStorageDescriptor(const StorageDescriptor &storage,
+                                 json::Path path) {
+    llvm::DenseSet<uint64_t> results;
+    auto operationsPath = path.field("operations");
+    for (auto operation : llvm::enumerate(storage.operations)) {
+      auto operationPath = operationsPath.index(operation.index());
+      if (!validateOperation(storage, operation.value(), operationPath))
+        return false;
+      for (auto id : operation.value().results)
+        if (!results.insert(id).second)
+          return invalid(operationPath, "multiply defined Storage result");
+    }
+    return true;
   }
 };
 } // namespace
