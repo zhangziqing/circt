@@ -276,6 +276,16 @@ circt::ExportCpp::exportCppStorage(StringRef input, raw_ostream &os,
     errs() << toString(value.takeError()) << "\n";
     return mlir::failure();
   }
+  if (auto *object = value->getAsObject())
+    if (auto *request = object->get("bridge")) {
+      auto bridge = storageBridge(*request);
+      if (!bridge) {
+        errs() << toString(bridge.takeError()) << "\n";
+        return mlir::failure();
+      }
+      os << formatv("{0:2}", json::Value(std::move(*bridge)));
+      return mlir::success();
+    }
   auto models = parseStorageDescriptors(*value, context, import);
   if (!models) {
     errs() << toString(models.takeError()) << "\n";
