@@ -13,7 +13,6 @@ add_circt_translation_library(CIRCTExportCpp
   StorageDescriptor.cpp
   StorageProgram.cpp
   SVEmitter.cpp
-  StorageQueries.cpp
   StorageLayout.cpp
   Predicate.cpp
   Entry.cpp
