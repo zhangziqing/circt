@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "Emitter.h"
-#include "StorageAnalysis.h"
-#include "StorageIR.h"
+#include "IntentionAnalysis.h"
+#include "IntentionIR.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Diagnostics.h"

@@ -1,4 +1,4 @@
-//===- FunctionEmitter.cpp - C++ function emission
+//===- CppEmitter.cpp - C++ function emission
 //-------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -9,7 +9,7 @@
 
 #include "Emitter.h"
 #include "Entry.h"
-#include "StorageAnalysis.h"
+#include "IntentionAnalysis.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
@@ -1246,7 +1246,7 @@ void ExportCpp::emitBitsRuntime(llvm::raw_ostream &os) {
 void circt::ExportCpp::emitStorageRuntime(llvm::raw_ostream &os) {
   emitBitsRuntime(os);
   static constexpr const char runtime[] =
-#include "StorageRuntime.inc"
+#include "IntentionRuntime.inc"
       ;
   os << runtime;
 }

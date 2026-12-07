@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#include "StorageIR.h"
+#include "IntentionIR.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "mlir/IR/OperationSupport.h"
 #include "llvm/ADT/APInt.h"

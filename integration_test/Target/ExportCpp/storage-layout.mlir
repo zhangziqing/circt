@@ -17,7 +17,7 @@
 #include "signed.hpp"
 #include "operations8.hpp"
 #include "operations65.hpp"
-#include "circt/Target/CppRuntime/Storage.h"
+#include "circt/Target/CppRuntime/Intention.h"
 #include <cassert>
 #include <random>
 using Layout = layout_Storage_0;
