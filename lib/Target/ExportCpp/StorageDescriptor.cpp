@@ -104,6 +104,31 @@ static bool parseValueId(const json::Value &value, uint64_t &result,
   return true;
 }
 
+static bool parseIdField(const json::Value &value, StringLiteral name,
+                         uint64_t &result, json::Path path) {
+  auto *field = getField(value, name, path);
+  return field && parseValueId(*field, result, path.field(name));
+}
+
+static bool parseOperands(const json::Value &value,
+                          std::vector<uint64_t> &result, bool wrapped,
+                          json::Path path) {
+  auto *operands = value.getAsArray();
+  if (!operands)
+    return invalid(path, "expected Storage operand array");
+  for (auto operand : llvm::enumerate(*operands)) {
+    uint64_t id = 0;
+    auto operandPath = path.index(operand.index());
+    bool parsed = wrapped
+                      ? parseIdField(operand.value(), "value", id, operandPath)
+                      : parseValueId(operand.value(), id, operandPath);
+    if (!parsed)
+      return false;
+    result.push_back(id);
+  }
+  return true;
+}
+
 namespace {
 // Decode the existing versioned capture format. Missing or invalid input never
 // reaches emission; callbacks remain original FIRRTL rather than expressions in
@@ -293,12 +318,6 @@ public:
       return invalid(leavesPath, "unexpected Storage logical leaf");
     return true;
   }
-  std::vector<uint64_t> operands(const json::Value &value, bool wrapped) {
-    std::vector<uint64_t> result;
-    for (auto &operand : array(value))
-      result.push_back(id(wrapped ? get(operand, "value") : operand));
-    return result;
-  }
   bool validateCallback(const StorageFunction &callback, json::Path path) {
     if (!callback.ir)
       return invalid(path.field("chirrtl"), "invalid captured Storage circuit");
@@ -429,6 +448,114 @@ public:
     }
     return true;
   }
+  bool parseOperation(const json::Value &value, StorageOperation &op,
+                      const StorageDescriptor &storage,
+                      const llvm::DenseSet<uint64_t> &functions,
+                      unsigned ordinal, unsigned version, json::Path path) {
+    json::ObjectMapper map(value, path);
+    int64_t order = 0;
+    if (!map || !map.map("ordinal", order) ||
+        !parseIdField(value, "id", op.id, path) ||
+        !parseTag(value, op.kind, path))
+      return false;
+    if (order != ordinal)
+      return invalid(path.field("ordinal"), "invalid Storage operation order");
+    auto operand = [&](StringLiteral name, uint64_t &id) {
+      auto *field = getField(value, name, path);
+      if (!field || !parseIdField(*field, "value", id, path.field(name)))
+        return false;
+      if (!storage.values.count(id))
+        return invalid(path.field(name), "unresolved Storage operand");
+      return true;
+    };
+    auto operands = [&](StringLiteral name, std::vector<uint64_t> &ids,
+                        bool wrapped) {
+      auto *field = getField(value, name, path);
+      return field && parseOperands(*field, ids, wrapped, path.field(name));
+    };
+    if (op.kind == "ReadOp") {
+      uint64_t result = 0;
+      if (!operand("index", op.index) ||
+          !parseIdField(value, "result", result, path))
+        return false;
+      op.results.push_back(result);
+    } else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
+      if (!operand("guard", op.guard) || !operand("index", op.index) ||
+          !operand("value", op.value))
+        return false;
+      if (op.kind == "WriteFieldOp") {
+        auto *selection = getField(value, "fieldPath", path);
+        if (!selection ||
+            !parseFieldPath(*selection, op.path, path.field("fieldPath")))
+          return false;
+      }
+    } else if (op.kind == "UpdateOp" || op.kind == "ForeachOp") {
+      if (!parseIdField(value, "transform", op.function, path))
+        return false;
+      if (version >= 7 && !operands("params", op.parameters, true))
+        return false;
+      if (op.kind == "UpdateOp" ? !operand("guard", op.guard)
+                                : !operands("results", op.results, false))
+        return false;
+    } else if (op.kind == "CamQueryOp" || op.kind == "CamWriteOp") {
+      if (!parseIdField(value, "predicate", op.function, path) ||
+          !operands("params", op.parameters, true))
+        return false;
+      if (op.kind == "CamWriteOp") {
+        if (!operand("guard", op.guard) || !operand("value", op.value))
+          return false;
+        auto *selected = getArrayField(value, "fieldPath", path);
+        if (!selected)
+          return false;
+        if (selected->size() > 1)
+          return invalid(path.field("fieldPath"),
+                         "invalid optional Storage field");
+        if (!selected->empty() &&
+            !parseFieldPath(selected->front(), op.path,
+                            path.field("fieldPath").index(0)))
+          return false;
+      } else {
+        auto *query = getField(value, "query", path);
+        if (!query || !parseTag(*query, op.query, path.field("query")))
+          return false;
+        if (op.query == "ReadMatches") {
+          json::ObjectMapper queryMap(*query, path.field("query"));
+          int64_t maxHits = 0;
+          if (!queryMap || !queryMap.map("maxHits", maxHits))
+            return false;
+          if (maxHits <= 0 || maxHits > storage.entries)
+            return invalid(path.field("query").field("maxHits"),
+                           "invalid Storage query");
+          op.maxHits = maxHits;
+        } else if (op.query != "AnyMatch" && op.query != "HitVector" &&
+                   op.query != "HitIndices")
+          return invalid(path.field("query"), "invalid Storage query");
+        if (!operands("results", op.results, false))
+          return false;
+      }
+    } else
+      return invalid(path.field("$type"), "unknown Storage operation");
+    auto paramsPath = path.field("params");
+    for (auto parameter : llvm::enumerate(op.parameters))
+      if (!storage.values.count(parameter.value()))
+        return invalid(paramsPath.index(parameter.index()),
+                       "unresolved Storage parameter");
+    auto resultsPath = path.field("results");
+    for (auto result : llvm::enumerate(op.results))
+      if (!storage.values.count(result.value())) {
+        if (op.kind == "ReadOp")
+          return invalid(path.field("result"), "unresolved Storage result");
+        return invalid(resultsPath.index(result.index()),
+                       "unresolved Storage result");
+      }
+    if (op.kind != "ReadOp" && op.kind != "WriteOp" &&
+        op.kind != "WriteFieldOp" && !functions.count(op.function))
+      return invalid(path, "unresolved Storage function");
+    if (!op.path.empty() && !storage.entry.member(op.path))
+      return invalid(path.field("fieldPath"),
+                     "invalid Storage field selection");
+    return true;
+  }
   StorageDescriptor parseStorageDescriptor(const json::Value &value) {
     StorageDescriptor result;
     auto version = number(get(value, "schemaVersion"));
@@ -464,67 +591,15 @@ public:
     unsigned ordinal = 0;
     for (auto &item : array(get(value, "operations"))) {
       StorageOperation op;
-      op.id = id(get(item, "id"));
-      op.kind = tag(item);
-      require(number(get(item, "ordinal")) == ordinal++ &&
-                  operations.insert(op.id).second,
+      json::Path::Root path;
+      if (!parseOperation(item, op, result, functions, ordinal++, version,
+                          path)) {
+        if (error.empty())
+          error = toString(path.getError());
+        return result;
+      }
+      require(operations.insert(op.id).second,
               "invalid Storage operation order");
-      auto operand = [&](StringRef name) {
-        auto valueId = id(get(get(item, name), "value"));
-        require(result.values.count(valueId), "unresolved Storage operand");
-        return valueId;
-      };
-      if (op.kind == "ReadOp") {
-        op.index = operand("index");
-        op.results.push_back(id(get(item, "result")));
-      } else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
-        op.guard = operand("guard");
-        op.index = operand("index");
-        op.value = operand("value");
-        if (op.kind == "WriteFieldOp")
-          op.path = path(get(item, "fieldPath"));
-      } else if (op.kind == "UpdateOp" || op.kind == "ForeachOp") {
-        op.function = id(get(item, "transform"));
-        if (version >= 7)
-          op.parameters = operands(get(item, "params"), true);
-        if (op.kind == "UpdateOp")
-          op.guard = operand("guard");
-        else
-          op.results = operands(get(item, "results"), false);
-      } else if (op.kind == "CamQueryOp" || op.kind == "CamWriteOp") {
-        op.function = id(get(item, "predicate"));
-        op.parameters = operands(get(item, "params"), true);
-        if (op.kind == "CamWriteOp") {
-          op.guard = operand("guard");
-          op.value = operand("value");
-          auto &selected = array(get(item, "fieldPath"));
-          require(selected.size() <= 1, "invalid optional Storage field");
-          if (!selected.empty())
-            op.path = path(selected.front());
-        } else {
-          auto &query = get(item, "query");
-          op.query = tag(query);
-          if (op.query == "ReadMatches")
-            op.maxHits = number(get(query, "maxHits"));
-          op.results = operands(get(item, "results"), false);
-          require(op.query == "AnyMatch" || op.query == "HitVector" ||
-                      op.query == "HitIndices" ||
-                      (op.query == "ReadMatches" && op.maxHits > 0 &&
-                       op.maxHits <= result.entries),
-                  "invalid Storage query");
-        }
-      } else
-        require(false, "unknown Storage operation");
-      for (auto id : op.parameters)
-        require(result.values.count(id), "unresolved Storage parameter");
-      for (auto id : op.results)
-        require(result.values.count(id), "unresolved Storage result");
-      if (op.kind != "ReadOp" && op.kind != "WriteOp" &&
-          op.kind != "WriteFieldOp")
-        require(functions.count(op.function), "unresolved Storage function");
-      if (!op.path.empty())
-        require(result.entry.member(op.path).has_value(),
-                "invalid Storage field selection");
       result.operations.push_back(std::move(op));
     }
     if (error.empty())
