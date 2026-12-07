@@ -1,4 +1,4 @@
-//===- CppEmitter.cpp - C++ function emission
+//===- FunctionEmitter.cpp - C++ function emission
 //-------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.

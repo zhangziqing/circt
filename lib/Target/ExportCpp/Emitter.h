@@ -2,7 +2,7 @@
 #ifndef CIRCT_EXPORTCPP_EMITTER_H
 #define CIRCT_EXPORTCPP_EMITTER_H
 
-#include "StorageDescriptor.h"
+#include "StorageProgram.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"

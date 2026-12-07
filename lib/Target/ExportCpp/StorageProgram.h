@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#ifndef CIRCT_EXPORTCPP_STORAGE_DESCRIPTOR_H
-#define CIRCT_EXPORTCPP_STORAGE_DESCRIPTOR_H
+#ifndef CIRCT_EXPORTCPP_STORAGE_PROGRAM_H
+#define CIRCT_EXPORTCPP_STORAGE_PROGRAM_H
 
 #include "Entry.h"
 #include "circt/Target/ExportCpp.h"
