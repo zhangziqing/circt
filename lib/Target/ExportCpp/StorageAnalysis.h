@@ -2,9 +2,9 @@
 #ifndef CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
 #define CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
 #include "Entry.h"
-#include <set>
-#include <optional>
 #include "llvm/ADT/DenseMap.h"
+#include <optional>
+#include <set>
 
 namespace circt::ExportCpp {
 // Only complete representable conjunctive factors may be discharged.
@@ -16,8 +16,10 @@ public:
   bool representable(mlir::Value value);
   void collect(mlir::Value value);
   llvm::SmallVector<mlir::Value> factors;
+
 protected:
   std::set<unsigned> eligibleBits;
+
 private:
   mlir::Value entry;
   llvm::DenseMap<mlir::Value, bool> dependencies;
@@ -32,9 +34,11 @@ struct StorageAnalysis {
   std::string name;
   llvm::SmallVector<FieldAccess> accesses;
 };
-int64_t storageCost(llvm::ArrayRef<unsigned> group, const StorageAnalysis &analysis);
+int64_t storageCost(llvm::ArrayRef<unsigned> group,
+                    const StorageAnalysis &analysis);
 struct StorageDescriptor;
 mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
-mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageDescriptor &storage);
+mlir::FailureOr<StorageAnalysis>
+analyzeStorage(const StorageDescriptor &storage);
 } // namespace circt::ExportCpp
 #endif

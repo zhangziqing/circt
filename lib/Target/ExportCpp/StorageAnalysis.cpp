@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "StorageAnalysis.h"
 #include "StorageDescriptor.h"
-#include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
+#include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/STLExtras.h"
 #include <optional>
 
@@ -63,56 +63,55 @@ namespace {
 void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
                      unsigned &site, bool writeback, bool fieldWrite) {
   auto entry = function.getBodyBlock()->getArgument(0);
-    unsigned bulk = site++;
-    function.walk([&](Operation *op) {
-      unsigned current = site++;
-      auto mark = [&](std::optional<Range> range, bool write, bool compute,
-                      unsigned at) {
-        if (!range)
-          return;
-        for (auto field : llvm::enumerate(analysis.entry.fields))
-          if (field.value().offset < range->first + range->second &&
-              range->first < field.value().offset + field.value().width) {
-            auto &access = analysis.accesses[field.index()];
-            (write ? access.writes : access.reads).insert(at);
-            if (compute)
-              access.computes.insert(current);
-          }
-      };
-      if (auto connect = dyn_cast<firrtl::FConnectLike>(op)) {
-        auto source = selection(connect.getSrc(), entry);
-        // StorageWrite_ modules encode a field-write operation, whose identity
-        // default only describes preserved fields. Actual update callbacks keep
-        // their complete ordered writeback, including identity fields.
-        if (fieldWrite && source)
-          return;
-        mark(source, false, false, bulk);
-        auto root = aggregateRoot(connect.getDest());
-        if (writeback && root != entry &&
-            root.getType() == analysis.entry.type &&
-            !(fieldWrite && source))
-          mark(selection(connect.getDest(), root), true, false, bulk);
+  unsigned bulk = site++;
+  function.walk([&](Operation *op) {
+    unsigned current = site++;
+    auto mark = [&](std::optional<Range> range, bool write, bool compute,
+                    unsigned at) {
+      if (!range)
         return;
-      }
-      auto name = op->getName().getStringRef();
-      if (name == "firrtl.subaccess") {
-        auto range = selection(op->getOperand(0), entry);
-        for (auto field : llvm::enumerate(analysis.entry.fields))
-          if (!range ||
-              (field.value().offset < range->first + range->second &&
-               range->first < field.value().offset + field.value().width))
-            analysis.accesses[field.index()].uncertain = true;
-      }
-      if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) ||
-          name == "firrtl.node" || name == "firrtl.asUInt" ||
-          name == "firrtl.asSInt")
+      for (auto field : llvm::enumerate(analysis.entry.fields))
+        if (field.value().offset < range->first + range->second &&
+            range->first < field.value().offset + field.value().width) {
+          auto &access = analysis.accesses[field.index()];
+          (write ? access.writes : access.reads).insert(at);
+          if (compute)
+            access.computes.insert(current);
+        }
+    };
+    if (auto connect = dyn_cast<firrtl::FConnectLike>(op)) {
+      auto source = selection(connect.getSrc(), entry);
+      // StorageWrite_ modules encode a field-write operation, whose identity
+      // default only describes preserved fields. Actual update callbacks keep
+      // their complete ordered writeback, including identity fields.
+      if (fieldWrite && source)
         return;
-      bool copy = name == "firrtl.cat";
-      for (Value operand : op->getOperands())
-        mark(selection(operand, entry), false, !copy, copy ? bulk : current);
-    });
+      mark(source, false, false, bulk);
+      auto root = aggregateRoot(connect.getDest());
+      if (writeback && root != entry && root.getType() == analysis.entry.type &&
+          !(fieldWrite && source))
+        mark(selection(connect.getDest(), root), true, false, bulk);
+      return;
+    }
+    auto name = op->getName().getStringRef();
+    if (name == "firrtl.subaccess") {
+      auto range = selection(op->getOperand(0), entry);
+      for (auto field : llvm::enumerate(analysis.entry.fields))
+        if (!range ||
+            (field.value().offset < range->first + range->second &&
+             range->first < field.value().offset + field.value().width))
+          analysis.accesses[field.index()].uncertain = true;
+    }
+    if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) ||
+        name == "firrtl.node" || name == "firrtl.asUInt" ||
+        name == "firrtl.asSInt")
+      return;
+    bool copy = name == "firrtl.cat";
+    for (Value operand : op->getOperands())
+      mark(selection(operand, entry), false, !copy, copy ? bulk : current);
+  });
 }
-}
+} // namespace
 
 FailureOr<ExportCpp::StorageAnalysis>
 ExportCpp::analyzeStorage(ModuleOp module) {
@@ -156,7 +155,8 @@ ExportCpp::analyzeStorage(ModuleOp module) {
 }
 
 // Static costs describe IR sites rather than measured execution frequencies.
-int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group, const StorageAnalysis &analysis) {
+int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group,
+                               const StorageAnalysis &analysis) {
   constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
@@ -184,71 +184,72 @@ int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group, const StorageAnal
 }
 
 PredicateAnalysis::PredicateAnalysis(Value entry, const EntrySchema &schema)
-      : entry(entry) {
-    for (const auto &field : schema.fields)
-      if (field.width == 1)
-        eligibleBits.insert(field.offset);
-  }
+    : entry(entry) {
+  for (const auto &field : schema.fields)
+    if (field.width == 1)
+      eligibleBits.insert(field.offset);
+}
 bool PredicateAnalysis::dependsOnEntry(Value value) {
-    if (value == entry)
-      return true;
-    if (auto found = dependencies.find(value); found != dependencies.end())
-      return found->second;
-    bool depends = false;
-    if (auto *op = value.getDefiningOp())
-      for (Value operand : op->getOperands())
-        depends |= dependsOnEntry(operand);
-    dependencies[value] = depends;
-    return depends;
-  }
+  if (value == entry)
+    return true;
+  if (auto found = dependencies.find(value); found != dependencies.end())
+    return found->second;
+  bool depends = false;
+  if (auto *op = value.getDefiningOp())
+    for (Value operand : op->getOperands())
+      depends |= dependsOnEntry(operand);
+  dependencies[value] = depends;
+  return depends;
+}
 std::optional<unsigned> PredicateAnalysis::entryBit(Value value, unsigned bit) {
-    if (value == entry)
-      return bit;
-    auto *op = value.getDefiningOp();
-    if (!op)
-      return std::nullopt;
-    if (op->getName().getStringRef() == "comb.extract")
-      return entryBit(op->getOperand(0),
-                      bit + op->getAttrOfType<IntegerAttr>("lowBit").getInt());
-    if (op->getName().getStringRef() == "comb.concat") {
-      for (Value operand : llvm::reverse(op->getOperands())) {
-        unsigned width = cast<IntegerType>(operand.getType()).getWidth();
-        if (bit < width)
-          return entryBit(operand, bit);
-        bit -= width;
-      }
-    }
+  if (value == entry)
+    return bit;
+  auto *op = value.getDefiningOp();
+  if (!op)
     return std::nullopt;
-  }
-bool PredicateAnalysis::representable(Value value) {
-    if (!value.getType().isInteger(1))
-      return false;
-    if (!dependsOnEntry(value))
-      return true;
-    if (auto bit = entryBit(value))
-      return eligibleBits.count(*bit);
-    auto *op = value.getDefiningOp();
-    if (!op)
-      return false;
-    auto name = op->getName().getStringRef();
-    if (name != "comb.and" && name != "comb.or" && name != "comb.xor" &&
-        name != "comb.mux")
-      return false;
-    return llvm::all_of(op->getOperands(),
-                        [&](Value v) { return representable(v); });
-  }
-void PredicateAnalysis::collect(Value value) {
-    if (representable(value)) {
-      factors.push_back(value);
-      return;
+  if (op->getName().getStringRef() == "comb.extract")
+    return entryBit(op->getOperand(0),
+                    bit + op->getAttrOfType<IntegerAttr>("lowBit").getInt());
+  if (op->getName().getStringRef() == "comb.concat") {
+    for (Value operand : llvm::reverse(op->getOperands())) {
+      unsigned width = cast<IntegerType>(operand.getType()).getWidth();
+      if (bit < width)
+        return entryBit(operand, bit);
+      bit -= width;
     }
-    auto *op = value.getDefiningOp();
-    if (op && op->getName().getStringRef() == "comb.and")
-      for (Value operand : op->getOperands())
-        collect(operand);
   }
+  return std::nullopt;
+}
+bool PredicateAnalysis::representable(Value value) {
+  if (!value.getType().isInteger(1))
+    return false;
+  if (!dependsOnEntry(value))
+    return true;
+  if (auto bit = entryBit(value))
+    return eligibleBits.count(*bit);
+  auto *op = value.getDefiningOp();
+  if (!op)
+    return false;
+  auto name = op->getName().getStringRef();
+  if (name != "comb.and" && name != "comb.or" && name != "comb.xor" &&
+      name != "comb.mux")
+    return false;
+  return llvm::all_of(op->getOperands(),
+                      [&](Value v) { return representable(v); });
+}
+void PredicateAnalysis::collect(Value value) {
+  if (representable(value)) {
+    factors.push_back(value);
+    return;
+  }
+  auto *op = value.getDefiningOp();
+  if (op && op->getName().getStringRef() == "comb.and")
+    for (Value operand : op->getOperands())
+      collect(operand);
+}
 
-FailureOr<StorageAnalysis> ExportCpp::analyzeStorage(const StorageDescriptor &storage) {
+FailureOr<StorageAnalysis>
+ExportCpp::analyzeStorage(const StorageDescriptor &storage) {
   StorageAnalysis analysis;
   analysis.entry = storage.entry;
   analysis.name = "Storage_" + std::to_string(storage.id);
@@ -263,11 +264,16 @@ FailureOr<StorageAnalysis> ExportCpp::analyzeStorage(const StorageDescriptor &st
     }
   };
   for (auto &op : storage.operations) {
-    if (op.kind == "ReadOp") mark("", false);
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" || op.kind == "CamWriteOp") mark(op.path, true);
-    if (op.kind == "UpdateOp") mark("", true);
+    if (op.kind == "ReadOp")
+      mark("", false);
+    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
+        op.kind == "CamWriteOp")
+      mark(op.path, true);
+    if (op.kind == "UpdateOp")
+      mark("", true);
   }
-  for (auto &reset : storage.resets) mark(reset.field.path, true);
+  for (auto &reset : storage.resets)
+    mark(reset.field.path, true);
   for (auto &function : storage.functions) {
     auto circuit = *(*function.ir).getOps<firrtl::CircuitOp>().begin();
     auto module = *circuit.getOps<firrtl::FModuleOp>().begin();
