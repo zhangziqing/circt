@@ -326,11 +326,14 @@ storageExpandedPorts(ArrayRef<StoragePort> ports) {
   for (auto &port : ports) {
     if (port.width <= 64) {
       result.push_back(port);
+      result.back().source = port.name;
+      result.back().bits = port.width;
       continue;
     }
     for (unsigned i = 0; i < (port.width + 63) / 64; ++i)
       result.push_back({port.name + "_word_" + std::to_string(i),
-                        std::min(64u, port.width - i * 64)});
+                        std::min(64u, port.width - i * 64), false, port.name,
+                        i * 64, std::min(64u, port.width - i * 64)});
   }
   return result;
 }
@@ -501,8 +504,12 @@ static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
         {std::move(name), width == 1 ? 1u : 64u, output});
   };
   auto inputs = [&](ArrayRef<StoragePort> ports) {
-    for (auto &port : storageExpandedPorts(ports))
+    for (auto &port : storageExpandedPorts(ports)) {
       add(port.name, port.width);
+      bridge.arguments.back().source = port.source;
+      bridge.arguments.back().offset = port.offset;
+      bridge.arguments.back().bits = port.bits;
+    }
   };
   if (bridge.kind == "read") {
     bridge.symbol = storageSymbol("read", bridge.storage);

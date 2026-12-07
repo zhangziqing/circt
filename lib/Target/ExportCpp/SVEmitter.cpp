@@ -23,18 +23,16 @@ std::string svArguments(ArrayRef<StoragePort> ports) {
   }
   return result;
 }
-std::string svValues(ArrayRef<StoragePort> ports) {
+std::string svValues(ArrayRef<StoragePort> arguments) {
   std::string result;
-  for (auto &port : ports) {
-    if (port.width <= 64)
-      result += ", " + (port.width == 1 ? port.name : "64'(" + port.name + ")");
-    else
-      for (unsigned i = 0; i < words(port.width); ++i) {
-        auto size = std::min(64u, port.width - i * 64);
-        auto slice = port.name + "[" + std::to_string(i * 64 + size - 1) + ":" +
-                     std::to_string(i * 64) + "]";
-        result += ", " + (size == 1 ? slice : "64'(" + slice + ")");
-      }
+  for (auto &argument : arguments) {
+    if (argument.output || argument.source.empty())
+      continue;
+    auto value = argument.source;
+    if (argument.source != argument.name)
+      value += "[" + std::to_string(argument.offset + argument.bits - 1) + ":" +
+               std::to_string(argument.offset) + "]";
+    result += ", " + (argument.bits == 1 ? value : "64'(" + value + ")");
   }
   return result;
 }
@@ -87,7 +85,7 @@ std::string queryBridge(const StorageBridge &bridge, StringRef name) {
   const auto &packing = bridge.packing;
   auto &params = bridge.ports;
   const auto &symbol = bridge.symbol;
-  std::string ports, locals, call = svValues(params), outputs, zeros;
+  std::string ports, locals, call = svValues(bridge.arguments), outputs, zeros;
   for (auto &port : params)
     ports += ", input [" + std::to_string(port.width - 1) + ":0] " + port.name;
   for (unsigned i = 0; i < packing.words; ++i) {
@@ -126,7 +124,8 @@ std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
          symbol + "(" + svArguments(bridge.arguments) +
          ");\n"
          "  initial epoch = 0;\n  always @(posedge clock) begin\n    if (" +
-         active + ") begin\n    " + symbol + "(epoch" + svValues(bridge.ports) +
+         active + ") begin\n    " + symbol + "(epoch" +
+         svValues(bridge.arguments) +
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
 } // namespace

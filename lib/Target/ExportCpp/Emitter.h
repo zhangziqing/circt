@@ -20,6 +20,8 @@ struct StoragePort {
   std::string name;
   unsigned width;
   bool output = false;
+  std::string source{};
+  unsigned offset = 0, bits = 0;
 };
 struct StorageResultField {
   unsigned width, offset;
@@ -44,7 +46,8 @@ struct StorageBridge {
 std::string emitStorageBridge(const StorageBridge &bridge,
                               llvm::StringRef name);
 std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);
-std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports);
+std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports,
+                              llvm::ArrayRef<StoragePort> arguments);
 
 struct StorageAnalysis;
 

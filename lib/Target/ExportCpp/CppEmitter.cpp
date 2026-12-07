@@ -847,8 +847,8 @@ void cycleFunction(raw_ostream &os, const StorageDescriptor &s,
   const auto &ports = bridge.ports;
   os << "extern \"C\" void " << bridge.symbol << "("
      << storageCppArguments(bridge.arguments) << ") {\n"
-     << storageCppAliases(ports) << "  auto &next = storage_" << s.id
-     << "[epoch == 0];\n"
+     << storageCppAliases(ports, bridge.arguments) << "  auto &next = storage_"
+     << s.id << "[epoch == 0];\n"
      << "  const auto &current = storage_" << s.id
      << "[epoch != 0];\n  next = current;\n";
   unsigned index = 0;
@@ -936,7 +936,7 @@ std::string circt::ExportCpp::storageQueryCpp(const StorageDescriptor &s,
   raw_string_ostream os(result);
   os << "extern \"C\" void " << bridge.symbol << "("
      << storageCppArguments(bridge.arguments) << ") {\n"
-     << storageCppAliases(parameters)
+     << storageCppAliases(parameters, bridge.arguments)
      << "  *overflow = 0;\n  unsigned long long *outputs[]{";
   for (unsigned i = 0; i < packing.words; ++i)
     os << (i ? ", " : "") << "word_" << i;
@@ -1217,13 +1217,16 @@ std::string circt::ExportCpp::storageCppArguments(ArrayRef<StoragePort> ports) {
   }
   return result;
 }
-std::string circt::ExportCpp::storageCppAliases(ArrayRef<StoragePort> ports) {
+std::string
+circt::ExportCpp::storageCppAliases(ArrayRef<StoragePort> ports,
+                                    ArrayRef<StoragePort> arguments) {
   std::string result;
   for (auto &port : ports)
     if (port.width > 64) {
       std::vector<std::string> names;
-      for (unsigned i = 0; i < (port.width + 63) / 64; ++i)
-        names.push_back(port.name + "_word_" + std::to_string(i));
+      for (auto &argument : arguments)
+        if (argument.source == port.name)
+          names.push_back(argument.name);
       result += "  const auto " + port.name + " = intention::Bits<" +
                 std::to_string(port.width) +
                 ">::from_words(std::array<std::uint64_t, " +
