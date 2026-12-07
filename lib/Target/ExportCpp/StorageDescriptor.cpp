@@ -17,23 +17,27 @@ class Reader {
 public:
   std::string error;
   void require(bool valid, StringRef message) {
-    if (!valid && error.empty()) error = message.str();
+    if (!valid && error.empty())
+      error = message.str();
   }
   const json::Value &get(const json::Value &value, StringRef name) {
     if (auto *object = value.getAsObject())
-      if (auto *field = object->get(name)) return *field;
+      if (auto *field = object->get(name))
+        return *field;
     require(false, ("missing Storage descriptor member: " + name).str());
     static const json::Value empty(nullptr);
     return empty;
   }
   const json::Array &array(const json::Value &value) {
-    if (auto *result = value.getAsArray()) return *result;
+    if (auto *result = value.getAsArray())
+      return *result;
     require(false, "expected Storage descriptor array");
     static const json::Array empty;
     return empty;
   }
   std::string text(const json::Value &value) {
-    if (auto result = value.getAsString()) return result->str();
+    if (auto result = value.getAsString())
+      return result->str();
     require(false, "expected Storage descriptor string");
     return {};
   }
@@ -44,19 +48,23 @@ public:
   }
   uint64_t id(const json::Value &value) { return number(get(value, "value")); }
   std::string tag(const json::Value &value) {
-    auto name = value.getAsString() ? value.getAsString()->str() : text(get(value, "$type"));
+    auto name = value.getAsString() ? value.getAsString()->str()
+                                    : text(get(value, "$type"));
     StringRef shortName(name);
-    require(shortName.consume_front("IntentionModel."), "invalid Storage type tag");
+    require(shortName.consume_front("IntentionModel."),
+            "invalid Storage type tag");
     return shortName.str();
   }
   std::string path(const json::Value &value) {
     std::string result;
     for (auto &step : array(value)) {
       auto kind = tag(step);
-      if (kind == "BundleField") result += "." + text(get(step, "name"));
+      if (kind == "BundleField")
+        result += "." + text(get(step, "name"));
       else if (kind == "VecElement")
         result += "[" + std::to_string(number(get(step, "index"))) + "]";
-      else require(false, "unknown Storage field step");
+      else
+        require(false, "unknown Storage field step");
     }
     return result;
   }
@@ -65,9 +73,11 @@ public:
     auto kind = tag(value);
     if (kind == "UIntType" || kind == "SIntType") {
       auto width = number(get(value, "width"));
-      require(width > 0 && width <= std::numeric_limits<int>::max(), "invalid Storage width");
+      require(width > 0 && width <= std::numeric_limits<int>::max(),
+              "invalid Storage width");
       result.width = width;
-      result.type = (kind == "UIntType" ? "UInt<" : "SInt<") + std::to_string(width) + ">";
+      result.type = (kind == "UIntType" ? "UInt<" : "SInt<") +
+                    std::to_string(width) + ">";
       result.members.push_back({"", result.type, 0, result.width, true});
     } else if (kind == "BundleType" || kind == "VecType") {
       std::vector<std::pair<std::string, StorageShape>> children;
@@ -76,24 +86,31 @@ public:
         for (auto &field : array(get(value, "fields"))) {
           auto &pair = array(field);
           require(pair.size() == 2, "invalid Storage bundle field");
-          if (pair.size() != 2) continue;
+          if (pair.size() != 2)
+            continue;
           auto name = text(pair[0]);
-          require(!name.empty() && names.insert(name).second, "duplicate or empty Storage field");
+          require(!name.empty() && names.insert(name).second,
+                  "duplicate or empty Storage field");
           children.emplace_back("." + name, shape(pair[1]));
         }
         result.type = "{ ";
         for (auto it = children.rbegin(); it != children.rend(); ++it) {
-          if (it != children.rbegin()) result.type += ", ";
-          result.type += StringRef(it->first).drop_front().str() + " : " + it->second.type;
+          if (it != children.rbegin())
+            result.type += ", ";
+          result.type +=
+              StringRef(it->first).drop_front().str() + " : " + it->second.type;
         }
         result.type += " }";
       } else {
         auto count = number(get(value, "size"));
-        require(count > 0 && count <= std::numeric_limits<int>::max(), "invalid Storage vector size");
+        require(count > 0 && count <= std::numeric_limits<int>::max(),
+                "invalid Storage vector size");
         auto child = shape(get(value, "element"));
-        require(child.width && count * uint64_t(child.width) <= std::numeric_limits<int>::max(),
+        require(child.width && count * uint64_t(child.width) <=
+                                   std::numeric_limits<int>::max(),
                 "Storage aggregate width overflow");
-        if (!error.empty()) return result;
+        if (!error.empty())
+          return result;
         for (unsigned i = 0; i < count; ++i)
           children.emplace_back("[" + std::to_string(i) + "]", child);
         result.type = child.type + "[" + std::to_string(count) + "]";
@@ -105,61 +122,79 @@ public:
           member.offset += result.width;
           result.members.push_back(std::move(member));
         }
-        require(uint64_t(result.width) + child.second.width <= std::numeric_limits<int>::max(),
+        require(uint64_t(result.width) + child.second.width <=
+                    std::numeric_limits<int>::max(),
                 "Storage aggregate width overflow");
         result.width += child.second.width;
       }
       result.members.push_back({"", result.type, 0, result.width, false});
-    } else require(false, "unsupported Storage logical type");
+    } else
+      require(false, "unsupported Storage logical type");
     return result;
   }
   StorageShape layout(const json::Value &value) {
     auto result = shape(get(value, "shape"));
     require(number(get(value, "totalWidth")) == result.width &&
-            text(get(value, "packing")) == "chisel-asUInt-lsb-first-v1", "inconsistent Storage layout");
+                text(get(value, "packing")) == "chisel-asUInt-lsb-first-v1",
+            "inconsistent Storage layout");
     auto &leaves = array(get(value, "leaves"));
     unsigned index = 0;
-    for (auto &member : result.members) if (member.leaf) {
-      require(index < leaves.size(), "missing Storage logical leaf");
-      if (index >= leaves.size()) break;
-      auto &leaf = leaves[index++];
-      require(path(get(leaf, "path")) == member.path &&
-              number(get(leaf, "offset")) == member.offset &&
-              number(get(leaf, "width")) == member.width, "inconsistent Storage logical leaf");
-      require(get(leaf, "signed").getAsBoolean() ==
-              std::optional<bool>(StringRef(member.type).starts_with("SInt")), "inconsistent Storage signedness");
-    }
+    for (auto &member : result.members)
+      if (member.leaf) {
+        require(index < leaves.size(), "missing Storage logical leaf");
+        if (index >= leaves.size())
+          break;
+        auto &leaf = leaves[index++];
+        require(path(get(leaf, "path")) == member.path &&
+                    number(get(leaf, "offset")) == member.offset &&
+                    number(get(leaf, "width")) == member.width,
+                "inconsistent Storage logical leaf");
+        require(
+            get(leaf, "signed").getAsBoolean() ==
+                std::optional<bool>(StringRef(member.type).starts_with("SInt")),
+            "inconsistent Storage signedness");
+      }
     require(index == leaves.size(), "unexpected Storage logical leaf");
     return result;
   }
   std::vector<uint64_t> operands(const json::Value &value, bool wrapped) {
     std::vector<uint64_t> result;
-    for (auto &operand : array(value)) result.push_back(id(wrapped ? get(operand, "value") : operand));
+    for (auto &operand : array(value))
+      result.push_back(id(wrapped ? get(operand, "value") : operand));
     return result;
   }
   StorageDescriptor descriptor(const json::Value &value) {
     StorageDescriptor result;
     auto version = number(get(value, "schemaVersion"));
-    require(version == 6 || version == 7, "unsupported Storage descriptor schema");
+    require(version == 6 || version == 7,
+            "unsupported Storage descriptor schema");
     result.id = id(get(value, "id"));
     auto entries = number(get(value, "entries"));
-    require(entries > 0 && entries <= std::numeric_limits<int>::max(), "invalid Storage capacity");
+    require(entries > 0 && entries <= std::numeric_limits<int>::max(),
+            "invalid Storage capacity");
     result.entries = entries;
     result.entry = layout(get(value, "entry"));
-    require(get(get(value, "reset"), "synchronous").getAsBoolean() == std::optional<bool>(true) &&
-            get(get(value, "reset"), "activeHigh").getAsBoolean() == std::optional<bool>(true),
+    require(get(get(value, "reset"), "synchronous").getAsBoolean() ==
+                    std::optional<bool>(true) &&
+                get(get(value, "reset"), "activeHigh").getAsBoolean() ==
+                    std::optional<bool>(true),
             "Storage requires clock-sampled active-high reset");
     for (auto &item : array(get(value, "values")))
-      require(result.values.emplace(id(get(item, "id")), shape(get(item, "tpe"))).second,
-              "duplicate Storage value");
+      require(
+          result.values.emplace(id(get(item, "id")), shape(get(item, "tpe")))
+              .second,
+          "duplicate Storage value");
     std::set<uint64_t> functions;
     for (auto &item : array(get(value, "functions"))) {
       StorageFunction f;
       f.id = id(get(item, "id"));
       f.module = text(get(item, "module"));
       f.body = text(get(item, "chirrtl"));
-      require(functions.insert(f.id).second && !f.module.empty() && !f.body.empty(), "invalid Storage function");
-      for (auto &input : array(get(item, "inputs"))) f.inputs.push_back(layout(input));
+      require(functions.insert(f.id).second && !f.module.empty() &&
+                  !f.body.empty(),
+              "invalid Storage function");
+      for (auto &input : array(get(item, "inputs")))
+        f.inputs.push_back(layout(input));
       f.output = layout(get(item, "output"));
       result.functions.push_back(std::move(f));
     }
@@ -167,14 +202,19 @@ public:
     auto initialKind = tag(initial);
     if (initialKind == "FieldInitialState") {
       auto &entries = array(get(initial, "fields"));
-      require(entries.size() == result.entries, "invalid Storage reset capacity");
+      require(entries.size() == result.entries,
+              "invalid Storage reset capacity");
       unsigned index = 0;
       for (auto &entry : entries) {
         std::set<std::string> paths;
         for (auto &field : array(entry)) {
           auto selected = path(get(field, "path"));
-          auto found = llvm::find_if(result.entry.members, [&](auto &m) { return m.path == selected && m.leaf; });
-          require(found != result.entry.members.end() && paths.insert(selected).second, "invalid Storage reset field");
+          auto found = llvm::find_if(result.entry.members, [&](auto &m) {
+            return m.path == selected && m.leaf;
+          });
+          require(found != result.entry.members.end() &&
+                      paths.insert(selected).second,
+                  "invalid Storage reset field");
           if (found != result.entry.members.end()) {
             auto decimal = text(get(field, "value"));
             APInt bits;
@@ -186,7 +226,9 @@ public:
         }
         ++index;
       }
-    } else require(initialKind == "UnspecifiedInitialState", "invalid Storage initialization");
+    } else
+      require(initialKind == "UnspecifiedInitialState",
+              "invalid Storage initialization");
     std::set<uint64_t> operations;
     unsigned ordinal = 0;
     for (auto &item : array(get(value, "operations"))) {

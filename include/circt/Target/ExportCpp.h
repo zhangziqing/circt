@@ -28,11 +28,13 @@ using StorageCompiler = llvm::function_ref<llvm::Expected<std::string>(
     llvm::StringRef, StorageCompileKind)>;
 
 /// Compile a complete captured Storage program into an artifact bundle.
-mlir::LogicalResult exportCppStorage(llvm::StringRef input, llvm::raw_ostream &os,
+mlir::LogicalResult exportCppStorage(llvm::StringRef input,
+                                     llvm::raw_ostream &os,
                                      StorageCompiler compile);
 
 /// Generate a simulation bridge from logical port metadata.
-mlir::LogicalResult exportCppStorageABI(llvm::StringRef input, llvm::raw_ostream &os);
+mlir::LogicalResult exportCppStorageABI(llvm::StringRef input,
+                                        llvm::raw_ostream &os);
 
 /// Emit the shared layout and state for a Storage context.
 mlir::LogicalResult exportCppLayout(mlir::ModuleOp module,

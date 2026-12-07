@@ -28,7 +28,8 @@ bool fromJSON(const json::Value &value, StoragePort &port, json::Path path) {
   int64_t width = 0;
   if (!map || !map.map("name", port.name) || !map.map("width", width))
     return false;
-  if (width <= 0 || width > std::numeric_limits<int>::max() || port.name.empty() ||
+  if (width <= 0 || width > std::numeric_limits<int>::max() ||
+      port.name.empty() ||
       (!isAlpha(port.name.front()) && port.name.front() != '_') ||
       !llvm::all_of(port.name, [](char c) { return isAlnum(c) || c == '_'; })) {
     path.report("invalid Storage port name or width");
@@ -99,10 +100,12 @@ bool fromJSON(const json::Value &value, Bridge &bridge, json::Path path) {
   const auto id = [&](StringRef key, int64_t &out, bool optional = false) {
     auto *object = value.getAsObject();
     auto *field = object ? object->get(key) : nullptr;
-    if (!field && optional) return true;
+    if (!field && optional)
+      return true;
     if (field) {
       if (auto text = field->getAsString()) {
-        if (!text->getAsInteger(10, out)) return true;
+        if (!text->getAsInteger(10, out))
+          return true;
       } else if (auto number = field->getAsInteger()) {
         out = *number;
         return true;
@@ -111,9 +114,8 @@ bool fromJSON(const json::Value &value, Bridge &bridge, json::Path path) {
     path.field(key).report("expected Storage integer identity");
     return false;
   };
-  return map && map.map("kind", bridge.kind) &&
-         id("storage", bridge.storage) && id("op", bridge.op, true) &&
-         id("function", bridge.function, true) &&
+  return map && map.map("kind", bridge.kind) && id("storage", bridge.storage) &&
+         id("op", bridge.op, true) && id("function", bridge.function, true) &&
          map.mapOptional("width", bridge.width) &&
          map.mapOptional("count", bridge.count) &&
          map.mapOptional("initialized", bridge.initialized) &&
@@ -278,9 +280,12 @@ circt::ExportCpp::storageBridge(const json::Value &request) {
   json::Path::Root path;
   if (!fromJSON(request, bridge, path))
     return path.getError();
-  auto positive = [](int64_t width) { return width > 0 && width <= std::numeric_limits<int>::max(); };
+  auto positive = [](int64_t width) {
+    return width > 0 && width <= std::numeric_limits<int>::max();
+  };
   if (bridge.storage < 0 || bridge.op < 0 || bridge.function < 0)
-    return createStringError(inconvertibleErrorCode(), "invalid Storage bridge identity");
+    return createStringError(inconvertibleErrorCode(),
+                             "invalid Storage bridge identity");
   if (!llvm::all_of(bridge.parameters, positive) ||
       !llvm::all_of(bridge.results, positive))
     return createStringError(inconvertibleErrorCode(),
