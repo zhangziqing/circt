@@ -341,12 +341,6 @@ compileStorageCircuit(ModuleOp module, firtool::FirtoolOptions &options,
   auto &context = *module.getContext();
   std::string result;
   raw_string_ostream os(result);
-  if (kind == ExportCpp::StorageCompileKind::Layout) {
-    if (failed(ExportCpp::exportCppLayout(module, os)))
-      return createStringError(inconvertibleErrorCode(),
-                               "Storage layout compilation failed");
-    return result;
-  }
   if (failed(ExportCpp::prepareCppEntry(module)))
     return createStringError(inconvertibleErrorCode(),
                              "invalid Storage callback Entry");

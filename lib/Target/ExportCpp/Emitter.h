@@ -70,10 +70,9 @@ LayoutPlan planStorageLayout(const StorageAnalysis &analysis);
 std::string storageQueryCpp(const StorageDescriptor &storage,
                             const StorageOperation &operation);
 std::string storageExecutionCpp(llvm::ArrayRef<StorageDescriptor> models);
-std::string storageLayoutContext(const StorageDescriptor &storage);
 llvm::Expected<llvm::json::Object>
 compileStoragePrograms(llvm::ArrayRef<StorageDescriptor> models,
-                       StorageCompiler compile, StorageImporter import);
+                       StorageCompiler compile);
 
 void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,

@@ -23,7 +23,7 @@ namespace ExportCpp {
 /// Preserved Entry inputs also receive a callable using logical field access.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
-enum class StorageCompileKind { Layout, Function, Predicate };
+enum class StorageCompileKind { Function, Predicate };
 using StorageCompiler = llvm::function_ref<llvm::Expected<std::string>(
     mlir::ModuleOp, StorageCompileKind)>;
 using StorageImporter = llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>(llvm::StringRef)>;

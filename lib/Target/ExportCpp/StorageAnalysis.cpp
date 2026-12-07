@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "StorageAnalysis.h"
+#include "StorageDescriptor.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "llvm/ADT/STLExtras.h"
@@ -58,6 +59,61 @@ Value aggregateRoot(Value value) {
 }
 } // namespace
 
+namespace {
+void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
+                     unsigned &site, bool writeback, bool fieldWrite) {
+  auto entry = function.getBodyBlock()->getArgument(0);
+    unsigned bulk = site++;
+    function.walk([&](Operation *op) {
+      unsigned current = site++;
+      auto mark = [&](std::optional<Range> range, bool write, bool compute,
+                      unsigned at) {
+        if (!range)
+          return;
+        for (auto field : llvm::enumerate(analysis.entry.fields))
+          if (field.value().offset < range->first + range->second &&
+              range->first < field.value().offset + field.value().width) {
+            auto &access = analysis.accesses[field.index()];
+            (write ? access.writes : access.reads).insert(at);
+            if (compute)
+              access.computes.insert(current);
+          }
+      };
+      if (auto connect = dyn_cast<firrtl::FConnectLike>(op)) {
+        auto source = selection(connect.getSrc(), entry);
+        // StorageWrite_ modules encode a field-write operation, whose identity
+        // default only describes preserved fields. Actual update callbacks keep
+        // their complete ordered writeback, including identity fields.
+        if (fieldWrite && source)
+          return;
+        mark(source, false, false, bulk);
+        auto root = aggregateRoot(connect.getDest());
+        if (writeback && root != entry &&
+            root.getType() == analysis.entry.type &&
+            !(fieldWrite && source))
+          mark(selection(connect.getDest(), root), true, false, bulk);
+        return;
+      }
+      auto name = op->getName().getStringRef();
+      if (name == "firrtl.subaccess") {
+        auto range = selection(op->getOperand(0), entry);
+        for (auto field : llvm::enumerate(analysis.entry.fields))
+          if (!range ||
+              (field.value().offset < range->first + range->second &&
+               range->first < field.value().offset + field.value().width))
+            analysis.accesses[field.index()].uncertain = true;
+      }
+      if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) ||
+          name == "firrtl.node" || name == "firrtl.asUInt" ||
+          name == "firrtl.asSInt")
+        return;
+      bool copy = name == "firrtl.cat";
+      for (Value operand : op->getOperands())
+        mark(selection(operand, entry), false, !copy, copy ? bulk : current);
+    });
+}
+}
+
 FailureOr<ExportCpp::StorageAnalysis>
 ExportCpp::analyzeStorage(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
@@ -92,54 +148,9 @@ ExportCpp::analyzeStorage(ModuleOp module) {
       function.emitError("Storage functions must share one Entry type");
       return failure();
     }
-    unsigned bulk = site++;
-    function.walk([&](Operation *op) {
-      unsigned current = site++;
-      auto mark = [&](std::optional<Range> range, bool write, bool compute,
-                      unsigned at) {
-        if (!range)
-          return;
-        for (auto field : llvm::enumerate(analysis.entry.fields))
-          if (field.value().offset < range->first + range->second &&
-              range->first < field.value().offset + field.value().width) {
-            auto &access = analysis.accesses[field.index()];
-            (write ? access.writes : access.reads).insert(at);
-            if (compute)
-              access.computes.insert(current);
-          }
-      };
-      if (auto connect = dyn_cast<firrtl::FConnectLike>(op)) {
-        auto source = selection(connect.getSrc(), entry);
-        // StorageWrite_ modules encode a field-write operation, whose identity
-        // default only describes preserved fields. Actual update callbacks keep
-        // their complete ordered writeback, including identity fields.
-        if (function.getName().startswith("StorageWrite_") && source)
-          return;
-        mark(source, false, false, bulk);
-        auto root = aggregateRoot(connect.getDest());
-        if (!function.getName().startswith("StorageRead_") && root != entry &&
-            root.getType() == analysis.entry.type &&
-            !(function.getName().startswith("StorageWrite_") && source))
-          mark(selection(connect.getDest(), root), true, false, bulk);
-        return;
-      }
-      auto name = op->getName().getStringRef();
-      if (name == "firrtl.subaccess") {
-        auto range = selection(op->getOperand(0), entry);
-        for (auto field : llvm::enumerate(analysis.entry.fields))
-          if (!range ||
-              (field.value().offset < range->first + range->second &&
-               range->first < field.value().offset + field.value().width))
-            analysis.accesses[field.index()].uncertain = true;
-      }
-      if (isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op) ||
-          name == "firrtl.node" || name == "firrtl.asUInt" ||
-          name == "firrtl.asSInt")
-        return;
-      bool copy = name == "firrtl.cat";
-      for (Value operand : op->getOperands())
-        mark(selection(operand, entry), false, !copy, copy ? bulk : current);
-    });
+    analyzeFunction(function, analysis, site,
+                    !function.getName().startswith("StorageRead_"),
+                    function.getName().startswith("StorageWrite_"));
   }
   return analysis;
 }
@@ -236,3 +247,35 @@ void PredicateAnalysis::collect(Value value) {
       for (Value operand : op->getOperands())
         collect(operand);
   }
+
+FailureOr<StorageAnalysis> ExportCpp::analyzeStorage(const StorageDescriptor &storage) {
+  StorageAnalysis analysis;
+  analysis.entry = storage.entry;
+  analysis.name = "Storage_" + std::to_string(storage.id);
+  analysis.accesses.resize(analysis.entry.fields.size());
+  unsigned site = 0;
+  auto mark = [&](StringRef path, bool write) {
+    auto field = storageMember(storage.entry, path);
+    unsigned at = site++;
+    for (auto slice : analysis.entry.slices(field.offset, field.width)) {
+      auto &access = analysis.accesses[slice.field];
+      (write ? access.writes : access.reads).insert(at);
+    }
+  };
+  for (auto &op : storage.operations) {
+    if (op.kind == "ReadOp") mark("", false);
+    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" || op.kind == "CamWriteOp") mark(op.path, true);
+    if (op.kind == "UpdateOp") mark("", true);
+  }
+  for (auto &reset : storage.resets) mark(reset.field.path, true);
+  for (auto &function : storage.functions) {
+    auto circuit = *(*function.ir).getOps<firrtl::CircuitOp>().begin();
+    auto module = *circuit.getOps<firrtl::FModuleOp>().begin();
+    if (!module.getNumPorts() || module.getPortType(0) != analysis.entry.type) {
+      module.emitError("Storage functions must share one Entry type");
+      return failure();
+    }
+    analyzeFunction(module, analysis, site, false, false);
+  }
+  return analysis;
+}

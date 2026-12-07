@@ -206,83 +206,9 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
 using namespace llvm;
 using namespace circt::ExportCpp;
 
-namespace {
-std::string storageType(firrtl::FIRRTLBaseType type) {
-  if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
-    std::string text = "{ ";
-    for (auto field : llvm::enumerate(bundle.getElements()))
-      text += (field.index() ? ", " : "") + field.value().name.getValue().str() + " : " + storageType(field.value().type);
-    return text + " }";
-  }
-  if (auto vector = dyn_cast<firrtl::FVectorType>(type))
-    return storageType(vector.getElementType()) + "[" + std::to_string(vector.getNumElements()) + "]";
-  return std::string(isa<firrtl::SIntType>(type) ? "SInt<" : "UInt<") + std::to_string(type.getBitWidthOrSentinel()) + ">";
-}
-}
-std::string circt::ExportCpp::storageLayoutContext(const StorageDescriptor &s) {
-  std::string result;
-  raw_string_ostream os(result);
-  os << "FIRRTL version 3.3.0\ncircuit Storage_" << s.id << " :\n"
-     << "  module Storage_" << s.id
-     << " :\n    input argument_0 : " << storageType(s.entry.type) << "\n";
-  auto write = [&](StringRef label, const EntryField &field, StringRef value,
-                   bool port) {
-    os << "\n  module StorageWrite_" << s.id << "_" << label
-       << " :\n    input argument_0 : " << storageType(s.entry.type)
-       << "\n    input guard : UInt<1>\n";
-    if (port)
-      os << "    input value : " << storageType(field.type) << "\n";
-    os << "    output result : " << storageType(s.entry.type)
-       << "\n    connect result, argument_0\n    when guard :\n"
-       << "      connect result" << field.path << ", " << value << "\n";
-  };
-  std::set<uint64_t> predicates;
-  for (auto &op : s.operations) {
-    if (op.kind == "ReadOp")
-      os << "\n  module StorageRead_" << s.id << "_" << op.id
-         << " :\n    input argument_0 : " << storageType(s.entry.type)
-         << "\n    output result : " << storageType(s.entry.type)
-         << "\n    connect result, argument_0\n";
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
-        op.kind == "CamWriteOp")
-      write(std::to_string(op.id), storageMember(s.entry, op.path), "value",
-            true);
-    if (op.kind == "CamWriteOp" || op.kind == "CamQueryOp")
-      predicates.insert(op.function);
-  }
-  unsigned reset = 0;
-  for (auto &r : s.resets) {
-    auto bits = "UInt<" + std::to_string(r.field.width) + ">(" + r.value + ")";
-    if (isa<firrtl::SIntType>(r.field.type))
-      bits = "asSInt(" + bits + ")";
-    write("reset_" + std::to_string(reset++), r.field, bits, false);
-  }
-  for (auto &f : s.functions) {
-    SmallVector<StringRef> lines;
-    StringRef(f.body).split(lines, '\n');
-    bool module = false;
-    for (auto line : lines) {
-      module |= line.trim().starts_with("module ");
-      if (!module)
-        continue;
-      if (predicates.count(f.id)) {
-        auto old = "module " + f.module + " :";
-        auto position = line.find(old);
-        if (position != StringRef::npos) {
-          os << line.take_front(position) << "module StoragePredicate_" << f.id
-             << " :" << line.drop_front(position + old.size()) << "\n";
-          continue;
-        }
-      }
-      os << line << "\n";
-    }
-  }
-  return result;
-}
-
 Expected<json::Object>
 circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
-                                         StorageCompiler compile, StorageImporter import) {
+                                         StorageCompiler compile) {
   json::Object files;
   std::map<uint64_t, const StorageFunction *> functions;
   std::set<uint64_t> predicates;
@@ -297,16 +223,13 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
         return createStringError(inconvertibleErrorCode(),
                                  "conflicting global Storage function");
     }
-    auto context = storageLayoutContext(s);
-    auto layoutIR = import(context);
-    if (!layoutIR) return createStringError(inconvertibleErrorCode(), "invalid Storage layout context");
-    auto layout = compile(*layoutIR, StorageCompileKind::Layout);
-    if (!layout)
-      return layout.takeError();
-    files["storage-layout-" + std::to_string(s.id) + ".fir"] =
-        std::move(context);
-    files["storage_layout_" + std::to_string(s.id) + ".hpp"] =
-        std::move(*layout);
+    auto analysis = analyzeStorage(s);
+    if (failed(analysis)) return createStringError(inconvertibleErrorCode(), "Storage analysis failed");
+    std::string layout;
+    raw_string_ostream layoutOS(layout);
+    if (failed(emitStorage(analysis->entry, analysis->name, planStorageLayout(*analysis), layoutOS)))
+      return createStringError(inconvertibleErrorCode(), "Storage layout emission failed");
+    files["storage_layout_" + std::to_string(s.id) + ".hpp"] = std::move(layout);
   }
   std::string header =
       "// Generated Storage callables. Do not edit.\n#pragma once\n";
@@ -352,7 +275,7 @@ circt::ExportCpp::exportCppStorage(StringRef input, raw_ostream &os,
     errs() << toString(models.takeError()) << "\n";
     return mlir::failure();
   }
-  auto files = compileStoragePrograms(*models, compile, import);
+  auto files = compileStoragePrograms(*models, compile);
   if (!files) {
     errs() << toString(files.takeError()) << "\n";
     return mlir::failure();
