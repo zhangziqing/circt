@@ -355,3 +355,31 @@ circt::ExportCpp::exportCppStorage(StringRef input, raw_ostream &os,
                 json::Value(json::Object{{"files", std::move(*files)}}));
   return mlir::success();
 }
+
+StorageResultPacking::StorageResultPacking(ArrayRef<unsigned> widths) {
+  unsigned next = 0;
+  for (unsigned width : widths) {
+    if (next % 64 && next % 64 + width > 64)
+      next += 64 - next % 64;
+    fields.push_back({width, next});
+    next += width;
+  }
+  words = (next + 63) / 64;
+}
+std::string circt::ExportCpp::storageSymbol(StringRef kind, uint64_t storage) {
+  return ("intention_storage_" + kind + "_" + Twine(storage)).str();
+}
+
+std::vector<StoragePort> circt::ExportCpp::storageExpandedPorts(ArrayRef<StoragePort> ports) {
+  std::vector<StoragePort> result;
+  for (auto &port : ports) {
+    if (port.width <= 64) {
+      result.push_back(port);
+      continue;
+    }
+    for (unsigned i = 0; i < (port.width + 63) / 64; ++i)
+      result.push_back({port.name + "_word_" + std::to_string(i),
+                        std::min(64u, port.width - i * 64)});
+  }
+  return result;
+}

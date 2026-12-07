@@ -29,6 +29,7 @@ struct StorageResultPacking {
   unsigned words = 0;
   explicit StorageResultPacking(llvm::ArrayRef<unsigned> widths);
 };
+std::vector<StoragePort> storageExpandedPorts(llvm::ArrayRef<StoragePort> ports);
 std::string storageSymbol(llvm::StringRef kind, uint64_t storage);
 std::vector<StoragePort> storageCyclePorts(const StorageDescriptor &storage);
 std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);

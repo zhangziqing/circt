@@ -10,19 +10,6 @@
 
 using namespace llvm;
 using namespace circt::ExportCpp;
-StorageResultPacking::StorageResultPacking(ArrayRef<unsigned> widths) {
-  unsigned next = 0;
-  for (unsigned width : widths) {
-    if (next % 64 && next % 64 + width > 64)
-      next += 64 - next % 64;
-    fields.push_back({width, next});
-    next += width;
-  }
-  words = (next + 63) / 64;
-}
-std::string circt::ExportCpp::storageSymbol(StringRef kind, uint64_t storage) {
-  return ("intention_storage_" + kind + "_" + Twine(storage)).str();
-}
 namespace circt::ExportCpp {
 bool fromJSON(const json::Value &value, StoragePort &port, json::Path path) {
   json::ObjectMapper map(value, path);
@@ -73,25 +60,12 @@ std::vector<StoragePort> orderCyclePorts(std::vector<StoragePort> ports) {
   return ports;
 }
 
-std::vector<StoragePort> expand(ArrayRef<StoragePort> ports) {
-  std::vector<StoragePort> result;
-  for (auto &port : ports) {
-    if (port.width <= 64) {
-      result.push_back(port);
-      continue;
-    }
-    for (unsigned i = 0; i < words(port.width); ++i)
-      result.push_back({port.name + "_word_" + std::to_string(i),
-                        std::min(64u, port.width - i * 64)});
-  }
-  return result;
-}
 std::string join(ArrayRef<std::string> names, StringRef separator = ", ") {
   return llvm::join(names, separator);
 }
 std::string svArguments(ArrayRef<StoragePort> ports) {
   std::string result;
-  for (auto &word : expand(ports))
+  for (auto &word : storageExpandedPorts(ports))
     result += ", input " +
               std::string(word.width == 1 ? "bit " : "longint unsigned ") +
               word.name;
@@ -256,28 +230,6 @@ std::string cycleBridge(const Bridge &bridge, StringRef name) {
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
 } // namespace
-std::string circt::ExportCpp::storageCppArguments(ArrayRef<StoragePort> ports) {
-  std::string result;
-  for (auto &word : expand(ports))
-    result += ", " +
-              std::string(word.width == 1 ? "svBit " : "unsigned long long ") +
-              word.name;
-  return result;
-}
-std::string circt::ExportCpp::storageCppAliases(ArrayRef<StoragePort> ports) {
-  std::string result;
-  for (auto &port : ports)
-    if (port.width > 64) {
-      std::vector<std::string> names;
-      for (unsigned i = 0; i < words(port.width); ++i)
-        names.push_back(port.name + "_word_" + std::to_string(i));
-      result += "  const auto " + port.name + " = intention::Bits<" +
-                std::to_string(port.width) +
-                ">::from_words(std::array<std::uint64_t, " +
-                std::to_string(names.size()) + ">{{" + join(names) + "}});\n";
-    }
-  return result;
-}
 std::vector<StoragePort>
 circt::ExportCpp::storageCyclePorts(const StorageDescriptor &storage) {
   std::vector<StoragePort> ports{{"reset", 1}};

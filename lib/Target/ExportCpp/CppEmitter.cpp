@@ -1216,3 +1216,26 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
   os << generatedOS.str();
   return success();
 }
+
+std::string circt::ExportCpp::storageCppArguments(ArrayRef<StoragePort> ports) {
+  std::string result;
+  for (auto &word : storageExpandedPorts(ports))
+    result += ", " +
+              std::string(word.width == 1 ? "svBit " : "unsigned long long ") +
+              word.name;
+  return result;
+}
+std::string circt::ExportCpp::storageCppAliases(ArrayRef<StoragePort> ports) {
+  std::string result;
+  for (auto &port : ports)
+    if (port.width > 64) {
+      std::vector<std::string> names;
+      for (unsigned i = 0; i < (port.width + 63) / 64; ++i)
+        names.push_back(port.name + "_word_" + std::to_string(i));
+      result += "  const auto " + port.name + " = intention::Bits<" +
+                std::to_string(port.width) +
+                ">::from_words(std::array<std::uint64_t, " +
+                std::to_string(names.size()) + ">{{" + llvm::join(names, ", ") + "}});\n";
+    }
+  return result;
+}
