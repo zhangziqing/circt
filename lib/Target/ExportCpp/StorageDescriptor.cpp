@@ -92,6 +92,18 @@ static bool parseFieldPath(const json::Value &value, std::string &result,
   return true;
 }
 
+static bool parseValueId(const json::Value &value, uint64_t &result,
+                         json::Path path) {
+  json::ObjectMapper map(value, path);
+  int64_t number = 0;
+  if (!map || !map.map("value", number))
+    return false;
+  if (number < 0)
+    return invalid(path.field("value"), "expected nonnegative Storage integer");
+  result = number;
+  return true;
+}
+
 namespace {
 // Decode the existing versioned capture format. Missing or invalid input never
 // reaches emission; callbacks remain original FIRRTL rather than expressions in
@@ -287,61 +299,82 @@ public:
       result.push_back(id(wrapped ? get(operand, "value") : operand));
     return result;
   }
-  bool validateCallback(const StorageFunction &callback) {
-    if (!require(bool(callback.ir), "invalid captured Storage circuit"))
-      return false;
+  bool validateCallback(const StorageFunction &callback, json::Path path) {
+    if (!callback.ir)
+      return invalid(path.field("chirrtl"), "invalid captured Storage circuit");
     auto circuits = (*callback.ir).getOps<firrtl::CircuitOp>();
-    if (!require(llvm::hasSingleElement(circuits),
-                 "Storage callback requires one circuit"))
-      return false;
+    if (!llvm::hasSingleElement(circuits))
+      return invalid(path.field("chirrtl"),
+                     "Storage callback requires one circuit");
     auto modules = (*circuits.begin()).getOps<firrtl::FModuleOp>();
-    if (!require(llvm::hasSingleElement(modules),
-                 "Storage callback requires one module"))
-      return false;
+    if (!llvm::hasSingleElement(modules))
+      return invalid(path.field("chirrtl"),
+                     "Storage callback requires one module");
     auto function = *modules.begin();
-    if (!require(function.getName() == callback.module &&
-                     function.getNumPorts() == callback.inputs.size() + 1,
-                 "invalid captured Storage ports"))
-      return false;
+    if (function.getName() != callback.module ||
+        function.getNumPorts() != callback.inputs.size() + 1)
+      return invalid(path, "invalid captured Storage ports");
+    auto inputsPath = path.field("inputs");
     for (unsigned i = 0; i < callback.inputs.size(); ++i)
-      if (!require(
-              function.getPortDirection(i) == firrtl::Direction::In &&
-                  (function.getPortType(i) == callback.inputs[i].type ||
-                   (i != 0 && function.getPortType(i) ==
-                                  firrtl::UIntType::get(
-                                      &context, callback.inputs[i].width))),
-              "invalid captured Storage input"))
-        return false;
+      if (function.getPortDirection(i) != firrtl::Direction::In ||
+          (function.getPortType(i) != callback.inputs[i].type &&
+           (i == 0 ||
+            function.getPortType(i) !=
+                firrtl::UIntType::get(&context, callback.inputs[i].width))))
+        return invalid(inputsPath.index(i), "invalid captured Storage input");
     auto output = callback.inputs.size();
-    return require(
-        function.getPortDirection(output) == firrtl::Direction::Out &&
-            (function.getPortType(output) == callback.output.type ||
-             function.getPortType(output) ==
-                 firrtl::UIntType::get(&context, callback.output.width)),
-        "invalid captured Storage output");
+    if (function.getPortDirection(output) != firrtl::Direction::Out ||
+        (function.getPortType(output) != callback.output.type &&
+         function.getPortType(output) !=
+             firrtl::UIntType::get(&context, callback.output.width)))
+      return invalid(path.field("output"), "invalid captured Storage output");
+    return true;
   }
   StorageFunction parseFunction(const json::Value &value,
                                 llvm::DenseSet<uint64_t> &functions) {
+    json::Path::Root path;
     StorageFunction result;
-    result.id = id(get(value, "id"));
-    result.module = text(get(value, "module"));
-    result.body = text(get(value, "chirrtl"));
+    if (!parseFunction(value, result, path)) {
+      if (error.empty())
+        error = toString(path.getError());
+      return result;
+    }
+    require(functions.insert(result.id).second, "invalid Storage function");
+    return result;
+  }
+  bool parseFunction(const json::Value &value, StorageFunction &result,
+                     json::Path path) {
+    auto *identity = getField(value, "id", path);
+    if (!identity || !parseValueId(*identity, result.id, path.field("id")))
+      return false;
+    json::ObjectMapper map(value, path);
+    if (!map || !map.map("module", result.module) ||
+        !map.map("chirrtl", result.body))
+      return false;
     const bool identifier =
         !result.module.empty() &&
         (isAlpha(result.module.front()) || result.module.front() == '_') &&
         llvm::all_of(result.module,
                      [](char c) { return isAlnum(c) || c == '_'; });
-    require(functions.insert(result.id).second && identifier &&
-                !result.body.empty(),
-            "invalid Storage function");
-    for (auto &input : array(get(value, "inputs")))
-      result.inputs.push_back(parseEntryLayout(input));
-    result.output = parseEntryLayout(get(value, "output"));
-    if (!error.empty())
-      return result;
+    if (!identifier || result.body.empty())
+      return invalid(path, "invalid Storage function");
+    auto *inputs = getArrayField(value, "inputs", path);
+    if (!inputs)
+      return false;
+    auto inputsPath = path.field("inputs");
+    for (auto input : llvm::enumerate(*inputs)) {
+      EntrySchema schema;
+      if (!parseEntryLayout(input.value(), schema,
+                            inputsPath.index(input.index())))
+        return false;
+      result.inputs.push_back(std::move(schema));
+    }
+    auto *output = getField(value, "output", path);
+    if (!output ||
+        !parseEntryLayout(*output, result.output, path.field("output")))
+      return false;
     result.ir = import(result.body);
-    validateCallback(result);
-    return result;
+    return validateCallback(result, path);
   }
   StorageDescriptor parseStorageDescriptor(const json::Value &value) {
     StorageDescriptor result;
