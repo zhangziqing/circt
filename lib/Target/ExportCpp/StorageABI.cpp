@@ -6,6 +6,7 @@
 #include "llvm/Support/FormatVariadic.h"
 #include <limits>
 #include <set>
+#include <tuple>
 
 using namespace llvm;
 using namespace circt::ExportCpp;
@@ -41,6 +42,37 @@ bool fromJSON(const json::Value &value, StoragePort &port, json::Path path) {
 } // namespace circt::ExportCpp
 namespace {
 unsigned words(unsigned width) { return (width + 63) / 64; }
+// Pin binding order is frontend metadata; positional DPI order is
+// backend-owned.
+std::vector<StoragePort> orderCyclePorts(std::vector<StoragePort> ports) {
+  const auto number = [](StringRef text) {
+    uint64_t value = 0;
+    return text.getAsInteger(10, value) ? std::numeric_limits<uint64_t>::max()
+                                        : value;
+  };
+  const auto key = [&](const StoragePort &port) {
+    using Key = std::tuple<unsigned, uint64_t, unsigned, uint64_t, std::string>;
+    StringRef name(port.name);
+    if (name == "reset")
+      return Key{0, 0, 0, 0, {}};
+    bool function = name.consume_front("function_");
+    unsigned kind = 0;
+    if (name.consume_front("guard_"))
+      kind = 0;
+    else if (name.consume_front(function ? "parameter_" : "index_"))
+      kind = 1;
+    else if (name.consume_front("value_"))
+      kind = 2;
+    else
+      return Key{3, 0, 0, 0, port.name};
+    auto pieces = name.split('_');
+    return Key{function ? 2 : 1, number(pieces.first), kind,
+               pieces.second.empty() ? 0 : number(pieces.second), port.name};
+  };
+  llvm::sort(ports, [&](auto &a, auto &b) { return key(a) < key(b); });
+  return ports;
+}
+
 std::vector<StoragePort> expand(ArrayRef<StoragePort> ports) {
   std::vector<StoragePort> result;
   for (auto &port : ports) {
@@ -90,7 +122,7 @@ struct Bridge {
   std::string kind;
   int64_t storage = 0, op = 0, function = 0;
   int64_t width = 0, count = 0;
-  bool initialized = false, overflow = false;
+  bool overflow = false;
   std::vector<int64_t> parameters, results;
   std::vector<StoragePort> ports;
   std::vector<std::string> guards;
@@ -118,7 +150,6 @@ bool fromJSON(const json::Value &value, Bridge &bridge, json::Path path) {
          id("op", bridge.op, true) && id("function", bridge.function, true) &&
          map.mapOptional("width", bridge.width) &&
          map.mapOptional("count", bridge.count) &&
-         map.mapOptional("initialized", bridge.initialized) &&
          map.mapOptional("overflow", bridge.overflow) &&
          map.mapOptional("parameters", bridge.parameters) &&
          map.mapOptional("results", bridge.results) &&
@@ -272,7 +303,7 @@ circt::ExportCpp::storageCyclePorts(const StorageDescriptor &storage) {
             {"function_value_" + suffix, storage.values.at(op.value).width});
     }
   }
-  return ports;
+  return orderCyclePorts(std::move(ports));
 }
 Expected<json::Object>
 circt::ExportCpp::storageBridge(const json::Value &request) {
@@ -306,6 +337,8 @@ circt::ExportCpp::storageBridge(const json::Value &request) {
                       [&](auto &p) { return p.name == guard && p.width == 1; }))
       return createStringError(inconvertibleErrorCode(),
                                "invalid Storage cycle guard");
+  if (bridge.kind == "cycle")
+    bridge.ports = orderCyclePorts(std::move(bridge.ports));
   std::string name, source;
   if (bridge.kind == "read" || bridge.kind == "batch") {
     if (!positive(bridge.width) ||

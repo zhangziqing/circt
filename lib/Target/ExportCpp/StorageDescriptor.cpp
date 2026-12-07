@@ -401,6 +401,7 @@ circt::ExportCpp::parseStorageDescriptors(const json::Value &input) {
     add(input);
   if (!reader.error.empty())
     return createStringError(inconvertibleErrorCode(), reader.error);
+  llvm::sort(result, [](auto &a, auto &b) { return a.id < b.id; });
   return result;
 }
 const StorageMember &circt::ExportCpp::storageMember(const StorageShape &shape,

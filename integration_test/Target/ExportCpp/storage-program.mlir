@@ -63,6 +63,8 @@ def compile_model(value, success=True):
 
 files = compile_model(model)
 assert files == compile_model([model])
+second = {**model, "id": identity(12)}
+assert compile_model([model, second]) == compile_model([second, model])
 assert json.loads(files["storage-0.json"]) == model
 for name, source in files.items():
     path = directory / name
@@ -80,6 +82,17 @@ reply = subprocess.run([firtool, "--emit-cpp", "--cpp-storage-abi"],
 abi = json.loads(reply.stdout)
 assert [field["offset"] for field in abi["fields"]] == [0, 192, 384, 576]
 assert abi["words"] == 12
+cycle = {"kind": "cycle", "storage": 0, "ports": [
+    {"name": "reset", "width": 1}, {"name": "guard_0", "width": 1},
+    {"name": "index_0", "width": 3}, {"name": "value_0", "width": 129},
+    {"name": "function_guard_1", "width": 1},
+    {"name": "function_parameter_1_0", "width": 129}], "guards": ["reset", "guard_0"]}
+def cycle_source(ports):
+    reply = subprocess.run([firtool, "--emit-cpp", "--cpp-storage-abi"],
+                           input=json.dumps({**cycle, "ports": ports}),
+                           text=True, capture_output=True, check=True)
+    return json.loads(reply.stdout)["source"]
+assert cycle_source(cycle["ports"]) == cycle_source(list(reversed(cycle["ports"])))
 for change in [{"schemaVersion": 5}, {"entries": 0}, {"entry": layout(0)},
                {"functions": model["functions"] * 2}]:
     compile_model({**model, **change}, False)
