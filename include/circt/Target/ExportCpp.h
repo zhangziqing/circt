@@ -25,12 +25,13 @@ mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
 enum class StorageCompileKind { Layout, Function, Predicate };
 using StorageCompiler = llvm::function_ref<llvm::Expected<std::string>(
-    llvm::StringRef, StorageCompileKind)>;
+    mlir::ModuleOp, StorageCompileKind)>;
+using StorageImporter = llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>(llvm::StringRef)>;
 
 /// Compile a complete captured Storage program into an artifact bundle.
 mlir::LogicalResult exportCppStorage(llvm::StringRef input,
                                      llvm::raw_ostream &os,
-                                     StorageCompiler compile, mlir::MLIRContext &context);
+                                     StorageCompiler compile, mlir::MLIRContext &context, StorageImporter import);
 
 /// Generate a simulation bridge from logical port metadata.
 mlir::LogicalResult exportCppStorageABI(llvm::StringRef input,

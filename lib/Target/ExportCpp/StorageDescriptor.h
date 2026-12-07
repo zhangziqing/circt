@@ -15,6 +15,7 @@ namespace circt::ExportCpp {
 struct StorageFunction {
   uint64_t id = 0;
   std::string module, body;
+  mlir::OwningOpRef<mlir::ModuleOp> ir;
   std::vector<EntrySchema> inputs;
   EntrySchema output;
 };
@@ -30,6 +31,11 @@ struct StorageReset {
   std::string value;
 };
 struct StorageDescriptor {
+  StorageDescriptor() = default;
+  StorageDescriptor(StorageDescriptor &&) = default;
+  StorageDescriptor &operator=(StorageDescriptor &&) = default;
+  StorageDescriptor(const StorageDescriptor &) = delete;
+  StorageDescriptor &operator=(const StorageDescriptor &) = delete;
   uint64_t id = 0;
   unsigned entries = 0;
   EntrySchema entry;
@@ -40,7 +46,7 @@ struct StorageDescriptor {
 };
 
 llvm::Expected<std::vector<StorageDescriptor>>
-parseStorageDescriptors(const llvm::json::Value &input, mlir::MLIRContext &context);
+parseStorageDescriptors(const llvm::json::Value &input, mlir::MLIRContext &context, StorageImporter import);
 EntryField storageMember(const EntrySchema &shape,
                                    llvm::StringRef path);
 } // namespace circt::ExportCpp

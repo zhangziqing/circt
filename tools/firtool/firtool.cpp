@@ -325,28 +325,29 @@ struct EmitSplitHGLDDPass
 };
 
 /// Compile descriptor-owned circuits with the normal FIRRTL lowering pipeline.
-static Expected<std::string>
-compileStorageCircuit(MLIRContext &context, firtool::FirtoolOptions &options,
-                      TimingScope &ts, StringRef input,
-                      ExportCpp::StorageCompileKind kind) {
+static OwningOpRef<ModuleOp> importStorageCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
   llvm::SourceMgr source;
-  source.AddNewSourceBuffer(
-      MemoryBuffer::getMemBufferCopy(input, "storage.fir"), SMLoc());
+  source.AddNewSourceBuffer(MemoryBuffer::getMemBufferCopy(input, "storage.fir"), SMLoc());
   auto timer = ts.nest("Storage circuit");
   firrtl::FIRParserOptions parser;
-  auto module = importFIRFile(source, &context, timer, parser);
-  if (!module)
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid captured Storage circuit");
+  parser.infoLocatorHandling = infoLocHandling;
+  parser.scalarizePublicModules = scalarizePublicModules;
+  parser.scalarizeExtModules = scalarizeExtModules;
+  return importFIRFile(source, &context, timer, parser);
+}
+static Expected<std::string>
+compileStorageCircuit(ModuleOp module, firtool::FirtoolOptions &options,
+                      TimingScope &ts, ExportCpp::StorageCompileKind kind) {
+  auto &context = *module.getContext();
   std::string result;
   raw_string_ostream os(result);
   if (kind == ExportCpp::StorageCompileKind::Layout) {
-    if (failed(ExportCpp::exportCppLayout(*module, os)))
+    if (failed(ExportCpp::exportCppLayout(module, os)))
       return createStringError(inconvertibleErrorCode(),
                                "Storage layout compilation failed");
     return result;
   }
-  if (failed(ExportCpp::prepareCppEntry(*module)))
+  if (failed(ExportCpp::prepareCppEntry(module)))
     return createStringError(inconvertibleErrorCode(),
                              "invalid Storage callback Entry");
   PassManager pm(&context);
@@ -355,13 +356,13 @@ compileStorageCircuit(MLIRContext &context, firtool::FirtoolOptions &options,
       failed(firtool::populatePreprocessTransforms(pm, options)) ||
       failed(firtool::populateCHIRRTLToLowFIRRTL(pm, options, "storage.fir")) ||
       failed(firtool::populateLowFIRRTLToHW(pm, options)) ||
-      failed(pm.run(*module)))
+      failed(pm.run(module)))
     return createStringError(inconvertibleErrorCode(),
                              "Storage callback lowering failed");
   auto emitted =
       kind == ExportCpp::StorageCompileKind::Predicate
-          ? ExportCpp::exportCppPredicate(*module, os, cppDisableFilter)
-          : ExportCpp::exportCpp(*module, os);
+          ? ExportCpp::exportCppPredicate(module, os, cppDisableFilter)
+          : ExportCpp::exportCpp(module, os);
   if (failed(emitted))
     return createStringError(inconvertibleErrorCode(),
                              "Storage callback emission failed");
@@ -383,10 +384,9 @@ static LogicalResult processBuffer(
     return ExportCpp::exportCppStorage(
         sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
         (*outputFile)->os(),
-        [&](StringRef input, ExportCpp::StorageCompileKind kind) {
-          return compileStorageCircuit(context, firtoolOptions, ts, input,
-                                       kind);
-        }, context);
+        [&](ModuleOp module, ExportCpp::StorageCompileKind kind) {
+          return compileStorageCircuit(module, firtoolOptions, ts, kind);
+        }, context, [&](StringRef input) { return importStorageCircuit(context, ts, input); });
   }
 
   if (cppStorageABI) {

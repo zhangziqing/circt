@@ -282,7 +282,7 @@ std::string circt::ExportCpp::storageLayoutContext(const StorageDescriptor &s) {
 
 Expected<json::Object>
 circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
-                                         StorageCompiler compile) {
+                                         StorageCompiler compile, StorageImporter import) {
   json::Object files;
   std::map<uint64_t, const StorageFunction *> functions;
   std::set<uint64_t> predicates;
@@ -298,7 +298,9 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
                                  "conflicting global Storage function");
     }
     auto context = storageLayoutContext(s);
-    auto layout = compile(context, StorageCompileKind::Layout);
+    auto layoutIR = import(context);
+    if (!layoutIR) return createStringError(inconvertibleErrorCode(), "invalid Storage layout context");
+    auto layout = compile(*layoutIR, StorageCompileKind::Layout);
     if (!layout)
       return layout.takeError();
     files["storage-layout-" + std::to_string(s.id) + ".fir"] =
@@ -311,7 +313,7 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
   for (auto &item : functions) {
     auto &f = *item.second;
     auto predicate = predicates.count(f.id);
-    auto source = compile(f.body, predicate ? StorageCompileKind::Predicate
+    auto source = compile(*f.ir, predicate ? StorageCompileKind::Predicate
                                             : StorageCompileKind::Function);
     if (!source)
       return source.takeError();
@@ -339,18 +341,18 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
 
 mlir::LogicalResult
 circt::ExportCpp::exportCppStorage(StringRef input, raw_ostream &os,
-                                   StorageCompiler compile, MLIRContext &context) {
+                                   StorageCompiler compile, MLIRContext &context, StorageImporter import) {
   auto value = json::parse(input);
   if (!value) {
     errs() << toString(value.takeError()) << "\n";
     return mlir::failure();
   }
-  auto models = parseStorageDescriptors(*value, context);
+  auto models = parseStorageDescriptors(*value, context, import);
   if (!models) {
     errs() << toString(models.takeError()) << "\n";
     return mlir::failure();
   }
-  auto files = compileStoragePrograms(*models, compile);
+  auto files = compileStoragePrograms(*models, compile, import);
   if (!files) {
     errs() << toString(files.takeError()) << "\n";
     return mlir::failure();

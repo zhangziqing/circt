@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "StorageDescriptor.h"
+#include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
@@ -17,7 +18,8 @@ namespace {
 // a second language. Decimal reset strings are retained without host rounding.
 class Reader {
 public:
-  explicit Reader(MLIRContext &context) : context(context) {}
+  Reader(MLIRContext &context, StorageImporter import) : import(import), context(context) {}
+  StorageImporter import;
   MLIRContext &context;
   std::string error;
   void require(bool valid, StringRef message) {
@@ -180,6 +182,32 @@ public:
       for (auto &input : array(get(item, "inputs")))
         f.inputs.push_back(layout(input));
       f.output = layout(get(item, "output"));
+      if (error.empty()) {
+        f.ir = import(f.body);
+        require(bool(f.ir), "invalid captured Storage circuit");
+        if (f.ir) {
+          auto circuits = f.ir->getOps<firrtl::CircuitOp>();
+          require(llvm::hasSingleElement(circuits), "Storage callback requires one circuit");
+          if (llvm::hasSingleElement(circuits)) {
+            auto modules = (*circuits.begin()).getOps<firrtl::FModuleOp>();
+            require(llvm::hasSingleElement(modules), "Storage callback requires one module");
+            if (llvm::hasSingleElement(modules)) {
+              auto function = *modules.begin();
+              require(function.getName() == f.module && function.getNumPorts() == f.inputs.size() + 1,
+                      "invalid captured Storage ports");
+              if (function.getNumPorts() == f.inputs.size() + 1) {
+                for (unsigned i = 0; i < f.inputs.size(); ++i)
+                  require(function.getPortDirection(i) == firrtl::Direction::In &&
+                          (function.getPortType(i) == f.inputs[i].type ||
+                           (i != 0 && function.getPortType(i) == firrtl::UIntType::get(&context, f.inputs[i].width))), "invalid captured Storage input");
+                require(function.getPortDirection(f.inputs.size()) == firrtl::Direction::Out &&
+                        (function.getPortType(f.inputs.size()) == f.output.type ||
+                         function.getPortType(f.inputs.size()) == firrtl::UIntType::get(&context, f.output.width)), "invalid captured Storage output");
+              }
+            }
+          }
+        }
+      }
       result.functions.push_back(std::move(f));
     }
     auto &initial = get(value, "initial");
@@ -367,8 +395,8 @@ public:
 } // namespace
 
 Expected<std::vector<StorageDescriptor>>
-circt::ExportCpp::parseStorageDescriptors(const json::Value &input, MLIRContext &context) {
-  Reader reader(context);
+circt::ExportCpp::parseStorageDescriptors(const json::Value &input, MLIRContext &context, StorageImporter import) {
+  Reader reader(context, import);
   std::vector<StorageDescriptor> result;
   std::set<uint64_t> ids;
   auto add = [&](const json::Value &value) {
