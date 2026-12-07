@@ -5,8 +5,8 @@
 #include "circt/Dialect/FIRRTL/FIRRTLTypes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/SmallVector.h"
-#include <string>
 #include <optional>
+#include <string>
 
 namespace circt::ExportCpp {
 struct EntryField {

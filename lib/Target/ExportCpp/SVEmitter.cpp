@@ -16,7 +16,8 @@ std::string join(ArrayRef<std::string> names, StringRef separator = ", ") {
 std::string svArguments(ArrayRef<StoragePort> ports) {
   std::string result;
   for (auto &port : ports) {
-    if (!result.empty()) result += ", ";
+    if (!result.empty())
+      result += ", ";
     result += std::string(port.output ? "output " : "input ") +
               (port.width == 1 ? "bit " : "longint unsigned ") + port.name;
   }
@@ -48,7 +49,8 @@ std::string readBridge(const StorageBridge &bridge, StringRef name) {
            std::to_string(bridge.width - 1) +
            ":0] value);\n"
            "  import \"DPI-C\" function longint unsigned " +
-           symbol + "(" + svArguments(bridge.arguments) + ");\n  always_comb "
+           symbol + "(" + svArguments(bridge.arguments) +
+           ");\n  always_comb "
            "begin\n    value = " +
            symbol + "(index, epoch);\n  end\nendmodule\n";
   if (!batch) {
@@ -76,16 +78,16 @@ std::string readBridge(const StorageBridge &bridge, StringRef name) {
     outputs += "    " + value + " = {" + join(names) + "};\n";
   }
   return "module " + name.str() + "(input epoch" + ports +
-         ");\n  import \"DPI-C\" function void " + symbol + "(" + svArguments(bridge.arguments) +
-         ");\n" + locals + "  always_comb begin\n    " + symbol + "(" + call +
-         ");\n" + outputs + "  end\nendmodule\n";
+         ");\n  import \"DPI-C\" function void " + symbol + "(" +
+         svArguments(bridge.arguments) + ");\n" + locals +
+         "  always_comb begin\n    " + symbol + "(" + call + ");\n" + outputs +
+         "  end\nendmodule\n";
 }
 std::string queryBridge(const StorageBridge &bridge, StringRef name) {
   const auto &packing = bridge.packing;
   auto &params = bridge.ports;
   const auto &symbol = bridge.symbol;
-  std::string ports, locals,
-                             call = svValues(params), outputs, zeros;
+  std::string ports, locals, call = svValues(params), outputs, zeros;
   for (auto &port : params)
     ports += ", input [" + std::to_string(port.width - 1) + ":0] " + port.name;
   for (unsigned i = 0; i < packing.words; ++i) {
@@ -103,11 +105,10 @@ std::string queryBridge(const StorageBridge &bridge, StringRef name) {
   return "module " + name.str() + "(input epoch, input active" + ports +
          ");\n"
          "  import \"DPI-C\" function void " +
-         symbol + "(" + svArguments(bridge.arguments) + ");\n" +
-         locals + "  always_comb begin\n    if (active) begin\n      " +
-         symbol + "(epoch" + call + ", overflow);\n" + outputs +
-         "    end else begin\n" + zeros +
-         "      overflow = 0;\n    end\n  end\nendmodule\n";
+         symbol + "(" + svArguments(bridge.arguments) + ");\n" + locals +
+         "  always_comb begin\n    if (active) begin\n      " + symbol +
+         "(epoch" + call + ", overflow);\n" + outputs + "    end else begin\n" +
+         zeros + "      overflow = 0;\n    end\n  end\nendmodule\n";
 }
 std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
   const auto &symbol = bridge.symbol;
@@ -129,7 +130,8 @@ std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
 } // namespace
-std::string circt::ExportCpp::emitStorageBridge(const StorageBridge &bridge, StringRef name) {
+std::string circt::ExportCpp::emitStorageBridge(const StorageBridge &bridge,
+                                                StringRef name) {
   if (bridge.kind == "read" || bridge.kind == "batch")
     return readBridge(bridge, name);
   if (bridge.kind == "query")

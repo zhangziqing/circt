@@ -2,8 +2,8 @@
 #ifndef CIRCT_EXPORTCPP_EMITTER_H
 #define CIRCT_EXPORTCPP_EMITTER_H
 
-#include "mlir/Support/LogicalResult.h"
 #include "StorageDescriptor.h"
+#include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 #include <set>
@@ -41,10 +41,10 @@ struct StorageBridge {
   std::vector<std::string> guards;
 };
 
-std::string emitStorageBridge(const StorageBridge &bridge, llvm::StringRef name);
+std::string emitStorageBridge(const StorageBridge &bridge,
+                              llvm::StringRef name);
 std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);
 std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports);
-
 
 struct StorageAnalysis;
 
@@ -62,13 +62,17 @@ struct LayoutPlan {
 
 LayoutPlan planStorageLayout(const StorageAnalysis &analysis);
 
-
 std::string storageQueryCpp(const StorageDescriptor &storage,
-                            const StorageOperation &operation, const StorageBridge &bridge);
-std::string storageExecutionCpp(llvm::ArrayRef<StorageDescriptor> models, llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
+                            const StorageOperation &operation,
+                            const StorageBridge &bridge);
+std::string
+storageExecutionCpp(llvm::ArrayRef<StorageDescriptor> models,
+                    llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
 
 void emitStorageRuntime(llvm::raw_ostream &os);
-std::string storageFunctionBindings(const std::map<uint64_t, const StorageFunction *> &functions, const std::set<uint64_t> &predicates);
+std::string storageFunctionBindings(
+    const std::map<uint64_t, const StorageFunction *> &functions,
+    const std::set<uint64_t> &predicates);
 void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
                                  const EntrySchema *entry = nullptr);

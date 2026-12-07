@@ -335,14 +335,15 @@ static LogicalResult configureLowering(PassManager &pm, TimingScope &ts) {
   return applyPassManagerCLOptions(pm);
 }
 
-static LogicalResult populateFIRRTLCore(PassManager &pm, firtool::FirtoolOptions &firtoolOptions,
-                                         StringRef inputPath, bool toHW) {
+static LogicalResult populateFIRRTLCore(PassManager &pm,
+                                        firtool::FirtoolOptions &firtoolOptions,
+                                        StringRef inputPath, bool toHW) {
   if (!highFIRRTLPassPlugin.empty())
     if (failed(parsePassPipeline(StringRef(highFIRRTLPassPlugin), pm)))
       return failure();
 
-  if (failed(firtool::populateCHIRRTLToLowFIRRTL(pm, firtoolOptions,
-                                                 inputPath)))
+  if (failed(
+          firtool::populateCHIRRTLToLowFIRRTL(pm, firtoolOptions, inputPath)))
     return failure();
 
   if (!lowFIRRTLPassPlugin.empty())
@@ -361,9 +362,11 @@ static LogicalResult populateFIRRTLCore(PassManager &pm, firtool::FirtoolOptions
 }
 
 /// Compile descriptor-owned circuits with the normal FIRRTL lowering pipeline.
-static OwningOpRef<ModuleOp> importStorageCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
+static OwningOpRef<ModuleOp>
+importStorageCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
   llvm::SourceMgr source;
-  source.AddNewSourceBuffer(MemoryBuffer::getMemBufferCopy(input, "storage.fir"), SMLoc());
+  source.AddNewSourceBuffer(
+      MemoryBuffer::getMemBufferCopy(input, "storage.fir"), SMLoc());
   auto timer = ts.nest("Storage circuit");
   firrtl::FIRParserOptions parser;
   parser.infoLocatorHandling = infoLocHandling;
@@ -414,7 +417,11 @@ static LogicalResult processBuffer(
         (*outputFile)->os(),
         [&](ModuleOp module, ExportCpp::StorageCompileKind kind) {
           return compileStorageCircuit(module, firtoolOptions, ts, kind);
-        }, context, [&](StringRef input) { return importStorageCircuit(context, ts, input); });
+        },
+        context,
+        [&](StringRef input) {
+          return importStorageCircuit(context, ts, input);
+        });
   }
 
   if (cppStorageABI) {
@@ -497,7 +504,8 @@ static LogicalResult processBuffer(
   }
 
   PassManager pm(&context);
-  if (failed(configureLowering(pm, ts))) return failure();
+  if (failed(configureLowering(pm, ts)))
+    return failure();
 
   if (failed(firtool::populatePreprocessTransforms(pm, firtoolOptions)))
     return failure();
@@ -510,7 +518,8 @@ static LogicalResult processBuffer(
     return printOp(*module, (*outputFile)->os());
   }
 
-  if (failed(populateFIRRTLCore(pm, firtoolOptions, inputFilename, outputFormat != OutputIRFir)))
+  if (failed(populateFIRRTLCore(pm, firtoolOptions, inputFilename,
+                                outputFormat != OutputIRFir)))
     return failure();
   if (outputFormat != OutputIRFir) {
     if (outputFormat != OutputIRHW && outputFormat != OutputCpp)
