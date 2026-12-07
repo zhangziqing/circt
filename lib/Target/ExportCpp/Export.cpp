@@ -6,6 +6,7 @@
 #include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FormatVariadic.h"
 #include <limits>
 #include <set>
@@ -410,9 +411,8 @@ storageCyclePorts(const StorageDescriptor &storage) {
   return orderCyclePorts(std::move(ports));
 }
 
-namespace {
-bool parseStorageBridge(const json::Value &value, StorageBridge &bridge,
-                        json::Path path) {
+static bool parseStorageBridge(const json::Value &value, StorageBridge &bridge,
+                               json::Path path) {
   json::ObjectMapper map(value, path);
   const auto id = [&](StringRef key, int64_t &out, bool optional = false) {
     auto *object = value.getAsObject();
@@ -441,8 +441,7 @@ bool parseStorageBridge(const json::Value &value, StorageBridge &bridge,
          map.mapOptional("ports", bridge.ports) &&
          map.mapOptional("guards", bridge.guards);
 }
-} // namespace
-static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
+static Error validateStorageBridgeRequest(StorageBridge &bridge) {
   auto positive = [](int64_t width) {
     return width > 0 && width <= std::numeric_limits<int>::max();
   };
@@ -453,13 +452,7 @@ static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
       !llvm::all_of(bridge.results, positive))
     return createStringError(inconvertibleErrorCode(),
                              "invalid Storage bridge width");
-  uint64_t total = 0;
-  for (auto width : bridge.results)
-    total += uint64_t(width) + 63;
-  if (total > unsigned(std::numeric_limits<int>::max()))
-    return createStringError(inconvertibleErrorCode(),
-                             "Storage result packing overflow");
-  std::set<std::string> portNames;
+  llvm::StringSet<> portNames;
   for (auto &port : bridge.ports)
     if (!portNames.insert(port.name).second)
       return createStringError(inconvertibleErrorCode(),
@@ -471,26 +464,40 @@ static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
                                "invalid Storage cycle guard");
   if (bridge.kind == "cycle")
     bridge.ports = orderCyclePorts(std::move(bridge.ports));
-  std::string name;
   if (bridge.kind == "read" || bridge.kind == "batch") {
     if (!positive(bridge.width) ||
         (bridge.kind == "batch" && !positive(bridge.count)))
       return createStringError(inconvertibleErrorCode(),
                                "invalid Storage read bridge");
+  } else if (bridge.kind == "query" && !bridge.results.empty()) {
+    return Error::success();
+  } else if (bridge.kind != "cycle" || bridge.ports.empty() ||
+             bridge.ports.front().name != "reset" ||
+             bridge.ports.front().width != 1)
+    return createStringError(inconvertibleErrorCode(),
+                             "invalid Storage bridge kind or ports");
+  return Error::success();
+}
+
+static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
+  uint64_t total = 0;
+  for (auto width : bridge.results)
+    total += uint64_t(width) + 63;
+  if (total > unsigned(std::numeric_limits<int>::max()))
+    return createStringError(inconvertibleErrorCode(),
+                             "Storage result packing overflow");
+  std::string name;
+  if (bridge.kind == "read" || bridge.kind == "batch") {
     name = bridge.kind == "read"
                ? "StorageReadBridge_" + std::to_string(bridge.storage) + "_" +
                      std::to_string(bridge.op)
                : "StorageReadBatchBridge_" + std::to_string(bridge.storage);
-  } else if (bridge.kind == "query" && !bridge.results.empty()) {
+  } else if (bridge.kind == "query") {
     name = "StorageFunctionQuery_" + std::to_string(bridge.storage) + "_" +
            std::to_string(bridge.op) + "_fn_" + std::to_string(bridge.function);
-  } else if (bridge.kind == "cycle" && !bridge.ports.empty() &&
-             bridge.ports.front().name == "reset" &&
-             bridge.ports.front().width == 1) {
+  } else {
     name = "StorageCycleBridge_" + std::to_string(bridge.storage);
-  } else
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage bridge kind or ports");
+  }
   bridge.name = name;
   bridge.packing = StorageResultPacking(
       std::vector<unsigned>(bridge.results.begin(), bridge.results.end()));
@@ -546,6 +553,8 @@ static Expected<json::Object> storageBridge(const json::Value &request) {
   json::Path::Root path;
   if (!parseStorageBridge(request, bridge, path))
     return path.getError();
+  if (auto error = validateStorageBridgeRequest(bridge))
+    return std::move(error);
   auto prepared = prepareStorageBridge(std::move(bridge));
   if (!prepared)
     return prepared.takeError();
@@ -584,6 +593,9 @@ prepareStorageInterfaces(const StorageDescriptor &storage) {
     bridge.storage = storage.id;
     bridge.op = op.id;
     if (op.kind == "ReadOp") {
+      if (reads == unsigned(std::numeric_limits<int>::max()))
+        return createStringError(inconvertibleErrorCode(),
+                                 "Storage read batch count overflow");
       ++reads;
       bridge.kind = "read";
       bridge.width = storage.entry.width;
