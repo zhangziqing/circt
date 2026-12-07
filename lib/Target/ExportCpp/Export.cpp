@@ -15,12 +15,6 @@ using namespace circt;
 using namespace llvm;
 using namespace mlir;
 
-void ExportCpp::emitBitsRuntime(llvm::raw_ostream &os) {
-  static constexpr const char runtime[] =
-#include "Runtime.inc"
-      ;
-  os << runtime << "\n";
-}
 
 namespace {
 bool isMetadataOperation(Operation &op) {
@@ -237,8 +231,6 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
       return createStringError(inconvertibleErrorCode(), "Storage layout emission failed");
     files["storage_layout_" + std::to_string(s.id) + ".hpp"] = std::move(layout);
   }
-  std::string header =
-      "// Generated Storage callables. Do not edit.\n#pragma once\n";
   for (auto &item : functions) {
     auto &f = *item.second;
     auto predicate = predicates.count(f.id);
@@ -249,21 +241,12 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
     auto path = "storage_functions/function_" + std::to_string(f.id) + ".hpp";
     files[path] = std::move(*source);
     files["function-" + std::to_string(f.id) + ".chirrtl.fir"] = f.body;
-    header += "#include \"" + path + "\"\n";
-    header += "using intention_function_" + std::to_string(f.id) +
-              "_columns = " + (predicate ? "predicate_" : "columns_") +
-              f.module + ";\n";
   }
-  if (!functions.empty())
-    files["storage_functions.hpp"] = std::move(header);
+  if (!functions.empty()) files["storage_functions.hpp"] = storageFunctionBindings(functions, predicates);
   files["storage_dpi.cpp"] = storageExecutionCpp(models, interfaces);
   std::string runtime;
   raw_string_ostream runtimeStream(runtime);
-  emitBitsRuntime(runtimeStream);
-  static constexpr const char storageRuntime[] =
-#include "StorageRuntime.inc"
-      ;
-  runtimeStream << storageRuntime;
+  emitStorageRuntime(runtimeStream);
   files["storage.hpp"] = std::move(runtime);
   return std::move(files);
 }

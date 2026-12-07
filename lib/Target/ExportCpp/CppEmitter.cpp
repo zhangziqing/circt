@@ -1224,3 +1224,29 @@ std::string circt::ExportCpp::storageCppAliases(ArrayRef<StoragePort> ports) {
     }
   return result;
 }
+
+void ExportCpp::emitBitsRuntime(llvm::raw_ostream &os) {
+  static constexpr const char runtime[] =
+#include "Runtime.inc"
+      ;
+  os << runtime << "\n";
+}
+
+void circt::ExportCpp::emitStorageRuntime(llvm::raw_ostream &os) {
+  emitBitsRuntime(os);
+  static constexpr const char runtime[] =
+#include "StorageRuntime.inc"
+      ;
+  os << runtime;
+}
+std::string circt::ExportCpp::storageFunctionBindings(const std::map<uint64_t, const StorageFunction *> &functions,
+                                                      const std::set<uint64_t> &predicates) {
+  std::string header = "// Generated Storage callables. Do not edit.\n#pragma once\n";
+  for (auto &item : functions) {
+    const auto &f = *item.second;
+    header += "#include \"storage_functions/function_" + std::to_string(f.id) + ".hpp\"\n";
+    header += "using intention_function_" + std::to_string(f.id) + "_columns = " +
+              (predicates.count(f.id) ? "predicate_" : "columns_") + f.module + ";\n";
+  }
+  return header;
+}

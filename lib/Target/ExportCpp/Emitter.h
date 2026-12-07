@@ -6,6 +6,7 @@
 #include "StorageDescriptor.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
+#include <set>
 
 namespace mlir {
 class ModuleOp;
@@ -79,6 +80,8 @@ llvm::Expected<llvm::json::Object>
 compileStoragePrograms(llvm::ArrayRef<StorageDescriptor> models,
                        StorageCompiler compile);
 
+void emitStorageRuntime(llvm::raw_ostream &os);
+std::string storageFunctionBindings(const std::map<uint64_t, const StorageFunction *> &functions, const std::set<uint64_t> &predicates);
 void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
                                  const EntrySchema *entry = nullptr);
