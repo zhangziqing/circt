@@ -8,11 +8,11 @@ configure_file(StorageRuntime.inc.in StorageRuntime.inc @ONLY)
 
 add_circt_translation_library(CIRCTExportCpp
   Export.cpp
-  FunctionEmitter.cpp
+  CppEmitter.cpp
   StorageAnalysis.cpp
   StorageDescriptor.cpp
   StorageProgram.cpp
-  StorageABI.cpp
+  SVEmitter.cpp
   StorageQueries.cpp
   StorageExecution.cpp
   StorageLayout.cpp

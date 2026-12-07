@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #ifndef CIRCT_EXPORTCPP_STORAGE_ABI_H
 #define CIRCT_EXPORTCPP_STORAGE_ABI_H
-#include "StorageProgram.h"
+#include "StorageDescriptor.h"
 #include "llvm/ADT/ArrayRef.h"
 
 namespace circt::ExportCpp {

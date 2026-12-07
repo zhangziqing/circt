@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#include "StorageProgram.h"
+#include "StorageDescriptor.h"
 #include "Emitter.h"
 #include "StorageABI.h"
 #include "circt/Target/ExportCpp.h"
