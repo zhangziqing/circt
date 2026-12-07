@@ -12,7 +12,6 @@ add_circt_translation_library(CIRCTExportCpp
   StorageAnalysis.cpp
   StorageDescriptor.cpp
   SVEmitter.cpp
-  Predicate.cpp
   Entry.cpp
 
   LINK_COMPONENTS
