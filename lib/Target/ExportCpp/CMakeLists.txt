@@ -10,8 +10,8 @@ add_circt_translation_library(CIRCTExportCpp
   Export.cpp
   FunctionEmitter.cpp
   StorageAnalysis.cpp
-  StorageDescriptor.cpp
-  StorageABI.cpp
+  StorageJsonImporter.cpp
+  SVEmitter.cpp
   Entry.cpp
 
   LINK_COMPONENTS

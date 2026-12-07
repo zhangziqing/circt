@@ -36,9 +36,8 @@ struct StorageAnalysis {
 };
 int64_t storageCost(llvm::ArrayRef<unsigned> group,
                     const StorageAnalysis &analysis);
-struct StorageDescriptor;
+struct StorageIR;
 mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
-mlir::FailureOr<StorageAnalysis>
-analyzeStorage(const StorageDescriptor &storage);
+mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageIR &storage);
 } // namespace circt::ExportCpp
 #endif

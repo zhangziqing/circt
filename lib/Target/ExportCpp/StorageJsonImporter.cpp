@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#include "StorageProgram.h"
+#include "StorageIR.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "mlir/IR/OperationSupport.h"
 #include "llvm/ADT/APInt.h"
@@ -328,7 +328,7 @@ public:
     result.ir = import(result.body);
     return validateCallback(result, path);
   }
-  bool parseInitialState(const json::Value &value, StorageDescriptor &storage,
+  bool parseInitialState(const json::Value &value, StorageIR &storage,
                          json::Path path) {
     std::string kind;
     if (!parseTag(value, kind, path))
@@ -383,7 +383,7 @@ public:
     return true;
   }
   bool parseOperation(const json::Value &value, StorageOperation &op,
-                      const StorageDescriptor &storage,
+                      const StorageIR &storage,
                       const llvm::DenseSet<uint64_t> &functions,
                       unsigned ordinal, unsigned version, json::Path path) {
     json::ObjectMapper map(value, path);
@@ -492,8 +492,8 @@ public:
                            "invalid Storage field selection");
     return true;
   }
-  bool parseStorageDescriptor(const json::Value &value,
-                              StorageDescriptor &result, json::Path path) {
+  bool parseStorageIR(const json::Value &value, StorageIR &result,
+                      json::Path path) {
     json::ObjectMapper map(value, path);
     int64_t version = 0, entries = 0;
     if (!map || !map.map("schemaVersion", version) ||
@@ -570,10 +570,10 @@ public:
                              "invalid Storage operation order");
       result.operations.push_back(std::move(op));
     }
-    return validateStorageDescriptor(result, path);
+    return validateStorageIR(result, path);
   }
-  bool validateOperation(const StorageDescriptor &storage,
-                         const StorageOperation &op, json::Path path) {
+  bool validateOperation(const StorageIR &storage, const StorageOperation &op,
+                         json::Path path) {
     auto valueType = [&](uint64_t id) -> const EntrySchema & {
       return storage.values.at(id);
     };
@@ -665,8 +665,7 @@ public:
     }
     return true;
   }
-  bool validateStorageDescriptor(const StorageDescriptor &storage,
-                                 json::Path path) {
+  bool validateStorageIR(const StorageIR &storage, json::Path path) {
     llvm::DenseSet<uint64_t> results;
     auto operationsPath = path.field("operations");
     for (auto operation : llvm::enumerate(storage.operations)) {
@@ -683,18 +682,16 @@ public:
 };
 } // namespace
 
-Expected<std::vector<StorageDescriptor>>
-circt::ExportCpp::parseStorageDescriptors(const json::Value &input,
-                                          MLIRContext &context,
-                                          StorageImporter import) {
+Expected<std::vector<StorageIR>> circt::ExportCpp::importStorageJson(
+    const json::Value &input, MLIRContext &context, StorageImporter import) {
   Reader reader(context, import);
   json::Path::Root root;
   json::Path path(root);
-  std::vector<StorageDescriptor> result;
+  std::vector<StorageIR> result;
   llvm::DenseSet<uint64_t> ids;
   auto add = [&](const json::Value &value, json::Path path) {
-    StorageDescriptor descriptor;
-    if (!reader.parseStorageDescriptor(value, descriptor, path))
+    StorageIR descriptor;
+    if (!reader.parseStorageIR(value, descriptor, path))
       return false;
     if (!ids.insert(descriptor.id).second)
       return reportInvalid(path.field("id"), "duplicate Storage identity");

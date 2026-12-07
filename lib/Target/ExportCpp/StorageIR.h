@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#ifndef CIRCT_EXPORTCPP_STORAGE_PROGRAM_H
-#define CIRCT_EXPORTCPP_STORAGE_PROGRAM_H
+#ifndef CIRCT_EXPORTCPP_STORAGE_IR_H
+#define CIRCT_EXPORTCPP_STORAGE_IR_H
 
 #include "Entry.h"
 #include "circt/Target/ExportCpp.h"
@@ -30,12 +30,12 @@ struct StorageReset {
   EntryField field;
   std::string value;
 };
-struct StorageDescriptor {
-  StorageDescriptor() = default;
-  StorageDescriptor(StorageDescriptor &&) = default;
-  StorageDescriptor &operator=(StorageDescriptor &&) = default;
-  StorageDescriptor(const StorageDescriptor &) = delete;
-  StorageDescriptor &operator=(const StorageDescriptor &) = delete;
+struct StorageIR {
+  StorageIR() = default;
+  StorageIR(StorageIR &&) = default;
+  StorageIR &operator=(StorageIR &&) = default;
+  StorageIR(const StorageIR &) = delete;
+  StorageIR &operator=(const StorageIR &) = delete;
   uint64_t id = 0;
   unsigned entries = 0;
   bool initialized = false;
@@ -46,9 +46,9 @@ struct StorageDescriptor {
   std::vector<StorageReset> resets;
 };
 
-llvm::Expected<std::vector<StorageDescriptor>>
-parseStorageDescriptors(const llvm::json::Value &input,
-                        mlir::MLIRContext &context, StorageImporter import);
+llvm::Expected<std::vector<StorageIR>>
+importStorageJson(const llvm::json::Value &input, mlir::MLIRContext &context,
+                  StorageImporter import);
 EntryField storageMember(const EntrySchema &shape, llvm::StringRef path);
 } // namespace circt::ExportCpp
 #endif

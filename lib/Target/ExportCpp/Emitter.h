@@ -2,7 +2,7 @@
 #ifndef CIRCT_EXPORTCPP_EMITTER_H
 #define CIRCT_EXPORTCPP_EMITTER_H
 
-#include "StorageProgram.h"
+#include "StorageIR.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
@@ -65,11 +65,11 @@ struct LayoutPlan {
 
 LayoutPlan planStorageLayout(const StorageAnalysis &analysis);
 
-std::string storageQueryCpp(const StorageDescriptor &storage,
+std::string storageQueryCpp(const StorageIR &storage,
                             const StorageOperation &operation,
                             const StorageBridge &bridge);
 std::string
-storageExecutionCpp(llvm::ArrayRef<StorageDescriptor> models,
+storageExecutionCpp(llvm::ArrayRef<StorageIR> models,
                     llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
 
 void emitStorageRuntime(llvm::raw_ostream &os);

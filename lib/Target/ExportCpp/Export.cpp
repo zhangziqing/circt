@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "Emitter.h"
 #include "StorageAnalysis.h"
-#include "StorageProgram.h"
+#include "StorageIR.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Diagnostics.h"
@@ -20,7 +20,7 @@ using namespace mlir;
 
 static Expected<json::Object> storageBridge(const json::Value &request);
 static Expected<std::vector<StorageBridge>>
-prepareStorageInterfaces(const StorageDescriptor &storage);
+prepareStorageInterfaces(const StorageIR &storage);
 
 namespace {
 bool isMetadataOperation(Operation &op) {
@@ -203,9 +203,8 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
                      planStorageLayout(*analysis), os);
 }
 
-static Expected<json::Object>
-compileStoragePrograms(ArrayRef<StorageDescriptor> models,
-                       StorageCompiler compile) {
+static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
+                                               StorageCompiler compile) {
   json::Object files;
   std::map<uint64_t, const StorageFunction *> functions;
   std::set<uint64_t> predicates;
@@ -274,10 +273,10 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(StringRef input,
       os << formatv("{0:2}", json::Value(std::move(*bridge)));
       return mlir::success();
     }
-  auto models = parseStorageDescriptors(*value, context, import);
+  auto models = importStorageJson(*value, context, import);
   if (!models)
     return emitError(UnknownLoc::get(&context), toString(models.takeError()));
-  auto files = compileStoragePrograms(*models, compile);
+  auto files = compileStorageIR(*models, compile);
   if (!files)
     return emitError(UnknownLoc::get(&context), toString(files.takeError()));
   auto addDescriptor = [&](const json::Value &descriptor) {
@@ -377,8 +376,7 @@ orderCyclePorts(std::vector<StoragePort> ports) {
   return ports;
 }
 
-static std::vector<StoragePort>
-storageCyclePorts(const StorageDescriptor &storage) {
+static std::vector<StoragePort> storageCyclePorts(const StorageIR &storage) {
   std::vector<StoragePort> ports{{"reset", 1}};
   unsigned index = 0;
   for (auto &op : storage.operations)
@@ -576,7 +574,7 @@ circt::ExportCpp::exportCppStorageABI(StringRef input, raw_ostream &os,
 }
 
 static Expected<std::vector<StorageBridge>>
-prepareStorageInterfaces(const StorageDescriptor &storage) {
+prepareStorageInterfaces(const StorageIR &storage) {
   std::vector<StorageBridge> requests;
   unsigned reads = 0;
   for (auto &op : storage.operations) {

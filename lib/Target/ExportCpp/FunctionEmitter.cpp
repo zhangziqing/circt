@@ -805,7 +805,7 @@ std::string constant(unsigned width, StringRef decimal) {
     result += (i ? ", " : "") + word(i);
   return result + "}})";
 }
-void readFunctions(raw_ostream &os, const StorageDescriptor &s,
+void readFunctions(raw_ostream &os, const StorageIR &s,
                    ArrayRef<StorageBridge> interfaces) {
   auto found =
       llvm::find_if(interfaces, [](auto &b) { return b.kind == "read"; });
@@ -842,7 +842,7 @@ void readFunctions(raw_ostream &os, const StorageDescriptor &s,
   }
   os << "}\n";
 }
-void cycleFunction(raw_ostream &os, const StorageDescriptor &s,
+void cycleFunction(raw_ostream &os, const StorageIR &s,
                    const StorageBridge &bridge) {
   const auto &ports = bridge.ports;
   os << "extern \"C\" void " << bridge.symbol << "("
@@ -889,7 +889,7 @@ void cycleFunction(raw_ostream &os, const StorageDescriptor &s,
 }
 } // namespace
 std::string circt::ExportCpp::storageExecutionCpp(
-    ArrayRef<StorageDescriptor> models,
+    ArrayRef<StorageIR> models,
     ArrayRef<std::vector<StorageBridge>> interfaces) {
   std::string result;
   raw_string_ostream os(result);
@@ -923,7 +923,7 @@ std::string circt::ExportCpp::storageExecutionCpp(
   return result;
 }
 
-std::string circt::ExportCpp::storageQueryCpp(const StorageDescriptor &s,
+std::string circt::ExportCpp::storageQueryCpp(const StorageIR &s,
                                               const StorageOperation &op,
                                               const StorageBridge &bridge) {
   const auto &widths = bridge.results;

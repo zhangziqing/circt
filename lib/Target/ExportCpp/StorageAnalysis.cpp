@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "StorageAnalysis.h"
-#include "StorageProgram.h"
+#include "StorageIR.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/STLExtras.h"
@@ -248,8 +248,7 @@ void PredicateAnalysis::collect(Value value) {
       collect(operand);
 }
 
-FailureOr<StorageAnalysis>
-ExportCpp::analyzeStorage(const StorageDescriptor &storage) {
+FailureOr<StorageAnalysis> ExportCpp::analyzeStorage(const StorageIR &storage) {
   StorageAnalysis analysis;
   analysis.entry = storage.entry;
   analysis.name = "Storage_" + std::to_string(storage.id);
