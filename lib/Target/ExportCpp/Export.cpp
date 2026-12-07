@@ -206,20 +206,33 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
 using namespace llvm;
 using namespace circt::ExportCpp;
 
+namespace {
+std::string storageType(firrtl::FIRRTLBaseType type) {
+  if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
+    std::string text = "{ ";
+    for (auto field : llvm::enumerate(bundle.getElements()))
+      text += (field.index() ? ", " : "") + field.value().name.getValue().str() + " : " + storageType(field.value().type);
+    return text + " }";
+  }
+  if (auto vector = dyn_cast<firrtl::FVectorType>(type))
+    return storageType(vector.getElementType()) + "[" + std::to_string(vector.getNumElements()) + "]";
+  return std::string(isa<firrtl::SIntType>(type) ? "SInt<" : "UInt<") + std::to_string(type.getBitWidthOrSentinel()) + ">";
+}
+}
 std::string circt::ExportCpp::storageLayoutContext(const StorageDescriptor &s) {
   std::string result;
   raw_string_ostream os(result);
   os << "FIRRTL version 3.3.0\ncircuit Storage_" << s.id << " :\n"
      << "  module Storage_" << s.id
-     << " :\n    input argument_0 : " << s.entry.type << "\n";
-  auto write = [&](StringRef label, const StorageMember &field, StringRef value,
+     << " :\n    input argument_0 : " << storageType(s.entry.type) << "\n";
+  auto write = [&](StringRef label, const EntryField &field, StringRef value,
                    bool port) {
     os << "\n  module StorageWrite_" << s.id << "_" << label
-       << " :\n    input argument_0 : " << s.entry.type
+       << " :\n    input argument_0 : " << storageType(s.entry.type)
        << "\n    input guard : UInt<1>\n";
     if (port)
-      os << "    input value : " << field.type << "\n";
-    os << "    output result : " << s.entry.type
+      os << "    input value : " << storageType(field.type) << "\n";
+    os << "    output result : " << storageType(s.entry.type)
        << "\n    connect result, argument_0\n    when guard :\n"
        << "      connect result" << field.path << ", " << value << "\n";
   };
@@ -227,8 +240,8 @@ std::string circt::ExportCpp::storageLayoutContext(const StorageDescriptor &s) {
   for (auto &op : s.operations) {
     if (op.kind == "ReadOp")
       os << "\n  module StorageRead_" << s.id << "_" << op.id
-         << " :\n    input argument_0 : " << s.entry.type
-         << "\n    output result : " << s.entry.type
+         << " :\n    input argument_0 : " << storageType(s.entry.type)
+         << "\n    output result : " << storageType(s.entry.type)
          << "\n    connect result, argument_0\n";
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
         op.kind == "CamWriteOp")
@@ -240,7 +253,7 @@ std::string circt::ExportCpp::storageLayoutContext(const StorageDescriptor &s) {
   unsigned reset = 0;
   for (auto &r : s.resets) {
     auto bits = "UInt<" + std::to_string(r.field.width) + ">(" + r.value + ")";
-    if (StringRef(r.field.type).starts_with("SInt"))
+    if (isa<firrtl::SIntType>(r.field.type))
       bits = "asSInt(" + bits + ")";
     write("reset_" + std::to_string(reset++), r.field, bits, false);
   }
@@ -326,13 +339,13 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
 
 mlir::LogicalResult
 circt::ExportCpp::exportCppStorage(StringRef input, raw_ostream &os,
-                                   StorageCompiler compile) {
+                                   StorageCompiler compile, MLIRContext &context) {
   auto value = json::parse(input);
   if (!value) {
     errs() << toString(value.takeError()) << "\n";
     return mlir::failure();
   }
-  auto models = parseStorageDescriptors(*value);
+  auto models = parseStorageDescriptors(*value, context);
   if (!models) {
     errs() << toString(models.takeError()) << "\n";
     return mlir::failure();

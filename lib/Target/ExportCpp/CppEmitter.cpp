@@ -858,7 +858,7 @@ void cycleFunction(raw_ostream &os, const StorageDescriptor &s) {
      << "[epoch != 0];\n  next = current;\n";
   unsigned index = 0;
   for (auto &op : s.operations) {
-    auto &field = storageMember(s.entry, op.path);
+    auto field = storageMember(s.entry, op.path);
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
       os << "  next.write<" << field.offset << ", " << field.width << ">(guard_"
          << index << " != 0, index_" << index << ", value_" << index << ");\n";

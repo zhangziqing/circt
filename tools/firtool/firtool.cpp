@@ -386,7 +386,7 @@ static LogicalResult processBuffer(
         [&](StringRef input, ExportCpp::StorageCompileKind kind) {
           return compileStorageCircuit(context, firtoolOptions, ts, input,
                                        kind);
-        });
+        }, context);
   }
 
   if (cppStorageABI) {
