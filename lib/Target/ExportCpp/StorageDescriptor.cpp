@@ -213,6 +213,7 @@ public:
     auto &initial = get(value, "initial");
     auto initialKind = tag(initial);
     if (initialKind == "FieldInitialState") {
+      result.initialized = true;
       auto &entries = array(get(initial, "fields"));
       require(entries.size() == result.entries,
               "invalid Storage reset capacity");

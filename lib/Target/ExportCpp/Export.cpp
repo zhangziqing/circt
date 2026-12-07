@@ -212,7 +212,13 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
   json::Object files;
   std::map<uint64_t, const StorageFunction *> functions;
   std::set<uint64_t> predicates;
+  std::vector<std::vector<StorageBridge>> interfaces;
   for (auto &s : models) {
+    auto prepared = prepareStorageInterfaces(s);
+    if (!prepared) return prepared.takeError();
+    for (auto &bridge : *prepared)
+      files[bridge.name + ".sv"] = emitStorageBridge(bridge, bridge.name);
+    interfaces.push_back(std::move(*prepared));
     for (auto &op : s.operations)
       if (op.kind == "CamWriteOp" || op.kind == "CamQueryOp")
         predicates.insert(op.function);
@@ -250,7 +256,7 @@ circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
   }
   if (!functions.empty())
     files["storage_functions.hpp"] = std::move(header);
-  files["storage_dpi.cpp"] = storageExecutionCpp(models);
+  files["storage_dpi.cpp"] = storageExecutionCpp(models, interfaces);
   std::string runtime;
   raw_string_ostream runtimeStream(runtime);
   emitBitsRuntime(runtimeStream);
@@ -547,4 +553,53 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorageABI(StringRef input,
   }
   os << formatv("{0:2}", json::Value(std::move(*bridge)));
   return mlir::success();
+}
+
+Expected<std::vector<StorageBridge>> circt::ExportCpp::prepareStorageInterfaces(const StorageDescriptor &storage) {
+  std::vector<StorageBridge> requests;
+  unsigned reads = 0;
+  for (auto &op : storage.operations) {
+    StorageBridge bridge;
+    bridge.storage = storage.id;
+    bridge.op = op.id;
+    if (op.kind == "ReadOp") {
+      ++reads;
+      bridge.kind = "read";
+      bridge.width = storage.entry.width;
+    } else if (op.kind == "ForeachOp" || op.kind == "CamQueryOp") {
+      bridge.kind = "query";
+      bridge.function = op.function;
+      bridge.overflow = op.query == "ReadMatches";
+      for (auto id : op.parameters) bridge.parameters.push_back(storage.values.at(id).width);
+      for (auto id : op.results) bridge.results.push_back(storage.values.at(id).width);
+    } else continue;
+    requests.push_back(std::move(bridge));
+  }
+  if (reads) {
+    StorageBridge bridge;
+    bridge.storage = storage.id;
+    bridge.kind = "batch";
+    bridge.count = reads;
+    bridge.width = storage.entry.width;
+    requests.push_back(std::move(bridge));
+  }
+  StorageBridge cycle;
+  cycle.storage = storage.id;
+  cycle.kind = "cycle";
+  cycle.ports = storageCyclePorts(storage);
+  if (storage.initialized) cycle.guards.push_back("reset");
+  unsigned write = 0;
+  for (auto &op : storage.operations)
+    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp")
+      cycle.guards.push_back("guard_" + std::to_string(write++));
+  for (auto &op : storage.operations)
+    if (op.kind == "UpdateOp" || op.kind == "CamWriteOp")
+      cycle.guards.push_back("function_guard_" + std::to_string(op.id));
+  requests.push_back(std::move(cycle));
+  for (auto &bridge : requests) {
+    auto prepared = prepareStorageBridge(std::move(bridge));
+    if (!prepared) return prepared.takeError();
+    bridge = std::move(*prepared);
+  }
+  return requests;
 }

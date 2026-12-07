@@ -38,6 +38,7 @@ struct StorageDescriptor {
   StorageDescriptor &operator=(const StorageDescriptor &) = delete;
   uint64_t id = 0;
   unsigned entries = 0;
+  bool initialized = false;
   EntrySchema entry;
   std::map<uint64_t, EntrySchema> values;
   std::vector<StorageFunction> functions;
