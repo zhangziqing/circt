@@ -39,7 +39,8 @@ mlir::LogicalResult exportCppStorage(llvm::StringRef input,
 
 /// Compatibility entry point for standalone logical bridge requests.
 mlir::LogicalResult exportCppStorageABI(llvm::StringRef input,
-                                        llvm::raw_ostream &os);
+                                        llvm::raw_ostream &os,
+                                        mlir::MLIRContext &context);
 
 /// Emit the shared layout and state for a Storage context.
 mlir::LogicalResult exportCppLayout(mlir::ModuleOp module,

@@ -432,7 +432,7 @@ static LogicalResult processBuffer(
           "Storage ABI requires --emit-cpp without other C++ modes");
     return ExportCpp::exportCppStorageABI(
         sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
-        (*outputFile)->os());
+        (*outputFile)->os(), context);
   }
 
   // Add the annotation file if one was explicitly specified.

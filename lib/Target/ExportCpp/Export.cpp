@@ -4,6 +4,7 @@
 #include "StorageProgram.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
+#include "mlir/IR/Diagnostics.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -262,30 +263,23 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(StringRef input,
                                                        MLIRContext &context,
                                                        StorageImporter import) {
   auto value = json::parse(input);
-  if (!value) {
-    errs() << toString(value.takeError()) << "\n";
-    return mlir::failure();
-  }
+  if (!value)
+    return emitError(UnknownLoc::get(&context), toString(value.takeError()));
   if (auto *object = value->getAsObject())
     if (auto *request = object->get("bridge")) {
       auto bridge = storageBridge(*request);
-      if (!bridge) {
-        errs() << toString(bridge.takeError()) << "\n";
-        return mlir::failure();
-      }
+      if (!bridge)
+        return emitError(UnknownLoc::get(&context),
+                         toString(bridge.takeError()));
       os << formatv("{0:2}", json::Value(std::move(*bridge)));
       return mlir::success();
     }
   auto models = parseStorageDescriptors(*value, context, import);
-  if (!models) {
-    errs() << toString(models.takeError()) << "\n";
-    return mlir::failure();
-  }
+  if (!models)
+    return emitError(UnknownLoc::get(&context), toString(models.takeError()));
   auto files = compileStoragePrograms(*models, compile);
-  if (!files) {
-    errs() << toString(files.takeError()) << "\n";
-    return mlir::failure();
-  }
+  if (!files)
+    return emitError(UnknownLoc::get(&context), toString(files.takeError()));
   auto addDescriptor = [&](const json::Value &descriptor) {
     const auto id =
         descriptor.getAsObject()->getObject("id")->getInteger("value");
@@ -568,18 +562,15 @@ static Expected<json::Object> storageBridge(const json::Value &request) {
                       {"words", packing.words},
                       {"fields", std::move(fields)}};
 }
-mlir::LogicalResult circt::ExportCpp::exportCppStorageABI(StringRef input,
-                                                          raw_ostream &os) {
+mlir::LogicalResult
+circt::ExportCpp::exportCppStorageABI(StringRef input, raw_ostream &os,
+                                      MLIRContext &context) {
   auto json = json::parse(input);
-  if (!json) {
-    errs() << toString(json.takeError()) << "\n";
-    return mlir::failure();
-  }
+  if (!json)
+    return emitError(UnknownLoc::get(&context), toString(json.takeError()));
   auto bridge = storageBridge(*json);
-  if (!bridge) {
-    errs() << toString(bridge.takeError()) << "\n";
-    return mlir::failure();
-  }
+  if (!bridge)
+    return emitError(UnknownLoc::get(&context), toString(bridge.takeError()));
   os << formatv("{0:2}", json::Value(std::move(*bridge)));
   return mlir::success();
 }

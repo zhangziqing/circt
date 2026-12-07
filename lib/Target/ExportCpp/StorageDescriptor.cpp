@@ -15,7 +15,7 @@ using namespace circt;
 using namespace mlir;
 using namespace circt::ExportCpp;
 
-static bool invalid(json::Path path, StringLiteral message) {
+static bool reportInvalid(json::Path path, StringLiteral message) {
   path.report(message);
   return false;
 }
@@ -55,7 +55,7 @@ static bool parseTag(const json::Value &value, std::string &result,
   }
   StringRef name(result);
   if (!name.consume_front("IntentionModel."))
-    return invalid(path, "invalid Storage type tag");
+    return reportInvalid(path, "invalid Storage type tag");
   result = name.str();
   return true;
 }
@@ -64,7 +64,7 @@ static bool parseFieldPath(const json::Value &value, std::string &result,
                            json::Path path) {
   auto *steps = value.getAsArray();
   if (!steps)
-    return invalid(path, "expected Storage field path array");
+    return reportInvalid(path, "expected Storage field path array");
   for (auto step : llvm::enumerate(*steps)) {
     auto stepPath = path.index(step.index());
     std::string kind;
@@ -83,11 +83,11 @@ static bool parseFieldPath(const json::Value &value, std::string &result,
       if (!map.map("index", index))
         return false;
       if (index < 0)
-        return invalid(stepPath.field("index"),
-                       "expected nonnegative Storage integer");
+        return reportInvalid(stepPath.field("index"),
+                             "expected nonnegative Storage integer");
       result += "[" + std::to_string(index) + "]";
     } else
-      return invalid(stepPath, "unknown Storage field step");
+      return reportInvalid(stepPath, "unknown Storage field step");
   }
   return true;
 }
@@ -99,7 +99,8 @@ static bool parseValueId(const json::Value &value, uint64_t &result,
   if (!map || !map.map("value", number))
     return false;
   if (number < 0)
-    return invalid(path.field("value"), "expected nonnegative Storage integer");
+    return reportInvalid(path.field("value"),
+                         "expected nonnegative Storage integer");
   result = number;
   return true;
 }
@@ -115,7 +116,7 @@ static bool parseOperands(const json::Value &value,
                           json::Path path) {
   auto *operands = value.getAsArray();
   if (!operands)
-    return invalid(path, "expected Storage operand array");
+    return reportInvalid(path, "expected Storage operand array");
   for (auto operand : llvm::enumerate(*operands)) {
     uint64_t id = 0;
     auto operandPath = path.index(operand.index());
@@ -153,7 +154,7 @@ public:
       if (!map.map("width", width))
         return false;
       if (width <= 0 || width > std::numeric_limits<int>::max())
-        return invalid(path.field("width"), "invalid Storage width");
+        return reportInvalid(path.field("width"), "invalid Storage width");
       type =
           kind == "UIntType"
               ? firrtl::FIRRTLBaseType(firrtl::UIntType::get(&context, width))
@@ -163,7 +164,7 @@ public:
       if (!members)
         return false;
       if (members->empty())
-        return invalid(path.field("fields"), "empty Storage aggregate");
+        return reportInvalid(path.field("fields"), "empty Storage aggregate");
       llvm::SmallVector<firrtl::BundleType::BundleElement> fields;
       llvm::StringSet<> names;
       uint64_t width = 0;
@@ -172,19 +173,19 @@ public:
         auto fieldPath = fieldsPath.index(member.index());
         auto *pair = member.value().getAsArray();
         if (!pair || pair->size() != 2)
-          return invalid(fieldPath, "invalid Storage bundle field");
+          return reportInvalid(fieldPath, "invalid Storage bundle field");
         std::string name;
         if (!json::fromJSON((*pair)[0], name, fieldPath.index(0)))
           return false;
         if (name.empty() || !names.insert(name).second)
-          return invalid(fieldPath.index(0),
-                         "duplicate or empty Storage field");
+          return reportInvalid(fieldPath.index(0),
+                               "duplicate or empty Storage field");
         EntrySchema child;
         if (!parseEntryShape((*pair)[1], child, fieldPath.index(1)))
           return false;
         width += child.width;
         if (width > std::numeric_limits<int>::max())
-          return invalid(fieldPath, "Storage aggregate width overflow");
+          return reportInvalid(fieldPath, "Storage aggregate width overflow");
         fields.push_back({StringAttr::get(&context, name), false, child.type});
       }
       std::reverse(fields.begin(), fields.end());
@@ -194,19 +195,19 @@ public:
       if (!map.map("size", count))
         return false;
       if (count <= 0 || count > std::numeric_limits<int>::max())
-        return invalid(path.field("size"), "invalid Storage vector size");
+        return reportInvalid(path.field("size"), "invalid Storage vector size");
       auto *element = getField(value, "element", path);
       EntrySchema child;
       if (!element || !parseEntryShape(*element, child, path.field("element")))
         return false;
       if (count * uint64_t(child.width) > std::numeric_limits<int>::max())
-        return invalid(path, "Storage aggregate width overflow");
+        return reportInvalid(path, "Storage aggregate width overflow");
       type = firrtl::FVectorType::get(child.type, count);
     } else
-      return invalid(path, "unsupported Storage logical type");
+      return reportInvalid(path, "unsupported Storage logical type");
     auto schema = EntrySchema::get(type);
     if (failed(schema))
-      return invalid(path, "invalid Storage logical type");
+      return reportInvalid(path, "invalid Storage logical type");
     result = std::move(*schema);
     return true;
   }
@@ -221,14 +222,17 @@ public:
     if (!map || !map.map("totalWidth", width) || !map.map("packing", packing))
       return false;
     if (width != result.width)
-      return invalid(path.field("totalWidth"), "inconsistent Storage layout");
+      return reportInvalid(path.field("totalWidth"),
+                           "inconsistent Storage layout");
     if (packing != "chisel-asUInt-lsb-first-v1")
-      return invalid(path.field("packing"), "inconsistent Storage layout");
+      return reportInvalid(path.field("packing"),
+                           "inconsistent Storage layout");
     auto *leaves = getArrayField(value, "leaves", path);
     if (!leaves)
       return false;
     if (leaves->size() < result.fields.size())
-      return invalid(path.field("leaves"), "missing Storage logical leaf");
+      return reportInvalid(path.field("leaves"),
+                           "missing Storage logical leaf");
     auto leavesPath = path.field("leaves");
     for (auto member : llvm::enumerate(result.fields)) {
       auto leafPath = leavesPath.index(member.index());
@@ -247,30 +251,31 @@ public:
       auto &field = member.value();
       if (selected != field.path || offset != field.offset ||
           width != field.width)
-        return invalid(leafPath, "inconsistent Storage logical leaf");
+        return reportInvalid(leafPath, "inconsistent Storage logical leaf");
       if (isSigned != isa<firrtl::SIntType>(field.type))
-        return invalid(leafPath.field("signed"),
-                       "inconsistent Storage signedness");
+        return reportInvalid(leafPath.field("signed"),
+                             "inconsistent Storage signedness");
     }
     if (leaves->size() > result.fields.size())
-      return invalid(leavesPath, "unexpected Storage logical leaf");
+      return reportInvalid(leavesPath, "unexpected Storage logical leaf");
     return true;
   }
   bool validateCallback(const StorageFunction &callback, json::Path path) {
     if (!callback.ir)
-      return invalid(path.field("chirrtl"), "invalid captured Storage circuit");
+      return reportInvalid(path.field("chirrtl"),
+                           "invalid captured Storage circuit");
     auto circuits = (*callback.ir).getOps<firrtl::CircuitOp>();
     if (!llvm::hasSingleElement(circuits))
-      return invalid(path.field("chirrtl"),
-                     "Storage callback requires one circuit");
+      return reportInvalid(path.field("chirrtl"),
+                           "Storage callback requires one circuit");
     auto modules = (*circuits.begin()).getOps<firrtl::FModuleOp>();
     if (!llvm::hasSingleElement(modules))
-      return invalid(path.field("chirrtl"),
-                     "Storage callback requires one module");
+      return reportInvalid(path.field("chirrtl"),
+                           "Storage callback requires one module");
     auto function = *modules.begin();
     if (function.getName() != callback.module ||
         function.getNumPorts() != callback.inputs.size() + 1)
-      return invalid(path, "invalid captured Storage ports");
+      return reportInvalid(path, "invalid captured Storage ports");
     auto inputsPath = path.field("inputs");
     for (unsigned i = 0; i < callback.inputs.size(); ++i)
       if (function.getPortDirection(i) != firrtl::Direction::In ||
@@ -278,13 +283,15 @@ public:
            (i == 0 ||
             function.getPortType(i) !=
                 firrtl::UIntType::get(&context, callback.inputs[i].width))))
-        return invalid(inputsPath.index(i), "invalid captured Storage input");
+        return reportInvalid(inputsPath.index(i),
+                             "invalid captured Storage input");
     auto output = callback.inputs.size();
     if (function.getPortDirection(output) != firrtl::Direction::Out ||
         (function.getPortType(output) != callback.output.type &&
          function.getPortType(output) !=
              firrtl::UIntType::get(&context, callback.output.width)))
-      return invalid(path.field("output"), "invalid captured Storage output");
+      return reportInvalid(path.field("output"),
+                           "invalid captured Storage output");
     return true;
   }
   bool parseFunction(const json::Value &value, StorageFunction &result,
@@ -302,7 +309,7 @@ public:
         llvm::all_of(result.module,
                      [](char c) { return isAlnum(c) || c == '_'; });
     if (!identifier || result.body.empty())
-      return invalid(path, "invalid Storage function");
+      return reportInvalid(path, "invalid Storage function");
     auto *inputs = getArrayField(value, "inputs", path);
     if (!inputs)
       return false;
@@ -329,19 +336,20 @@ public:
     if (kind == "UnspecifiedInitialState")
       return true;
     if (kind != "FieldInitialState")
-      return invalid(path, "invalid Storage initialization");
+      return reportInvalid(path, "invalid Storage initialization");
     auto *entries = getArrayField(value, "fields", path);
     if (!entries)
       return false;
     if (entries->size() != storage.entries)
-      return invalid(path.field("fields"), "invalid Storage reset capacity");
+      return reportInvalid(path.field("fields"),
+                           "invalid Storage reset capacity");
     storage.initialized = true;
     auto entriesPath = path.field("fields");
     for (auto entry : llvm::enumerate(*entries)) {
       auto entryPath = entriesPath.index(entry.index());
       auto *fields = entry.value().getAsArray();
       if (!fields)
-        return invalid(entryPath, "expected Storage reset field array");
+        return reportInvalid(entryPath, "expected Storage reset field array");
       llvm::StringSet<> paths;
       for (auto field : llvm::enumerate(*fields)) {
         auto fieldPath = entryPath.index(field.index());
@@ -356,8 +364,8 @@ public:
             });
         if (member == storage.entry.fields.end() ||
             !paths.insert(selected).second)
-          return invalid(fieldPath.field("path"),
-                         "invalid Storage reset field");
+          return reportInvalid(fieldPath.field("path"),
+                               "invalid Storage reset field");
         json::ObjectMapper map(field.value(), fieldPath);
         std::string decimal;
         if (!map || !map.map("value", decimal))
@@ -367,8 +375,8 @@ public:
             !llvm::all_of(decimal, [](char c) { return isDigit(c); }) ||
             StringRef(decimal).getAsInteger(10, bits) ||
             bits.getActiveBits() > member->width)
-          return invalid(fieldPath.field("value"),
-                         "Storage reset value exceeds its field width");
+          return reportInvalid(fieldPath.field("value"),
+                               "Storage reset value exceeds its field width");
         storage.resets.push_back({unsigned(entry.index()), *member, decimal});
       }
     }
@@ -385,13 +393,14 @@ public:
         !parseTag(value, op.kind, path))
       return false;
     if (order != ordinal)
-      return invalid(path.field("ordinal"), "invalid Storage operation order");
+      return reportInvalid(path.field("ordinal"),
+                           "invalid Storage operation order");
     auto operand = [&](StringLiteral name, uint64_t &id) {
       auto *field = getField(value, name, path);
       if (!field || !parseIdField(*field, "value", id, path.field(name)))
         return false;
       if (!storage.values.count(id))
-        return invalid(path.field(name), "unresolved Storage operand");
+        return reportInvalid(path.field(name), "unresolved Storage operand");
       return true;
     };
     auto operands = [&](StringLiteral name, std::vector<uint64_t> &ids,
@@ -434,8 +443,8 @@ public:
         if (!selected)
           return false;
         if (selected->size() > 1)
-          return invalid(path.field("fieldPath"),
-                         "invalid optional Storage field");
+          return reportInvalid(path.field("fieldPath"),
+                               "invalid optional Storage field");
         if (!selected->empty() &&
             !parseFieldPath(selected->front(), op.path,
                             path.field("fieldPath").index(0)))
@@ -450,36 +459,37 @@ public:
           if (!queryMap || !queryMap.map("maxHits", maxHits))
             return false;
           if (maxHits <= 0 || maxHits > storage.entries)
-            return invalid(path.field("query").field("maxHits"),
-                           "invalid Storage query");
+            return reportInvalid(path.field("query").field("maxHits"),
+                                 "invalid Storage query");
           op.maxHits = maxHits;
         } else if (op.query != "AnyMatch" && op.query != "HitVector" &&
                    op.query != "HitIndices")
-          return invalid(path.field("query"), "invalid Storage query");
+          return reportInvalid(path.field("query"), "invalid Storage query");
         if (!operands("results", op.results, false))
           return false;
       }
     } else
-      return invalid(path.field("$type"), "unknown Storage operation");
+      return reportInvalid(path.field("$type"), "unknown Storage operation");
     auto paramsPath = path.field("params");
     for (auto parameter : llvm::enumerate(op.parameters))
       if (!storage.values.count(parameter.value()))
-        return invalid(paramsPath.index(parameter.index()),
-                       "unresolved Storage parameter");
+        return reportInvalid(paramsPath.index(parameter.index()),
+                             "unresolved Storage parameter");
     auto resultsPath = path.field("results");
     for (auto result : llvm::enumerate(op.results))
       if (!storage.values.count(result.value())) {
         if (op.kind == "ReadOp")
-          return invalid(path.field("result"), "unresolved Storage result");
-        return invalid(resultsPath.index(result.index()),
-                       "unresolved Storage result");
+          return reportInvalid(path.field("result"),
+                               "unresolved Storage result");
+        return reportInvalid(resultsPath.index(result.index()),
+                             "unresolved Storage result");
       }
     if (op.kind != "ReadOp" && op.kind != "WriteOp" &&
         op.kind != "WriteFieldOp" && !functions.count(op.function))
-      return invalid(path, "unresolved Storage function");
+      return reportInvalid(path, "unresolved Storage function");
     if (!op.path.empty() && !storage.entry.member(op.path))
-      return invalid(path.field("fieldPath"),
-                     "invalid Storage field selection");
+      return reportInvalid(path.field("fieldPath"),
+                           "invalid Storage field selection");
     return true;
   }
   bool parseStorageDescriptor(const json::Value &value,
@@ -491,10 +501,10 @@ public:
         !parseIdField(value, "id", result.id, path))
       return false;
     if (version != 6 && version != 7)
-      return invalid(path.field("schemaVersion"),
-                     "unsupported Storage descriptor schema");
+      return reportInvalid(path.field("schemaVersion"),
+                           "unsupported Storage descriptor schema");
     if (entries <= 0 || entries > std::numeric_limits<int>::max())
-      return invalid(path.field("entries"), "invalid Storage capacity");
+      return reportInvalid(path.field("entries"), "invalid Storage capacity");
     result.entries = entries;
     auto *entry = getField(value, "entry", path);
     if (!entry || !parseEntryLayout(*entry, result.entry, path.field("entry")))
@@ -508,8 +518,8 @@ public:
         !resetMap.map("activeHigh", activeHigh))
       return false;
     if (!synchronous || !activeHigh)
-      return invalid(path.field("reset"),
-                     "Storage requires clock-sampled active-high reset");
+      return reportInvalid(path.field("reset"),
+                           "Storage requires clock-sampled active-high reset");
     auto *values = getArrayField(value, "values", path);
     if (!values)
       return false;
@@ -524,7 +534,7 @@ public:
       if (!type || !parseEntryShape(*type, schema, valuePath.field("tpe")))
         return false;
       if (!result.values.emplace(id, std::move(schema)).second)
-        return invalid(valuePath.field("id"), "duplicate Storage value");
+        return reportInvalid(valuePath.field("id"), "duplicate Storage value");
     }
     auto *functions = getArrayField(value, "functions", path);
     if (!functions)
@@ -537,7 +547,8 @@ public:
       if (!parseFunction(function.value(), callback, functionPath))
         return false;
       if (!functionIds.insert(callback.id).second)
-        return invalid(functionPath.field("id"), "duplicate Storage function");
+        return reportInvalid(functionPath.field("id"),
+                             "duplicate Storage function");
       result.functions.push_back(std::move(callback));
     }
     auto *initial = getField(value, "initial", path);
@@ -555,8 +566,8 @@ public:
                           operation.index(), version, operationPath))
         return false;
       if (!operationIds.insert(op.id).second)
-        return invalid(operationPath.field("id"),
-                       "invalid Storage operation order");
+        return reportInvalid(operationPath.field("id"),
+                             "invalid Storage operation order");
       result.operations.push_back(std::move(op));
     }
     return validateStorageDescriptor(result, path);
@@ -568,14 +579,15 @@ public:
     };
     auto guard = [&] {
       if (valueType(op.guard).type != firrtl::UIntType::get(&context, 1))
-        return invalid(path.field("guard"), "Storage guard must be one bit");
+        return reportInvalid(path.field("guard"),
+                             "Storage guard must be one bit");
       return true;
     };
     auto index = [&] {
       if (!isa<firrtl::UIntType>(valueType(op.index).type) ||
           valueType(op.index).width > 64)
-        return invalid(path.field("index"),
-                       "Storage index must fit an unsigned word");
+        return reportInvalid(path.field("index"),
+                             "Storage index must fit an unsigned word");
       return true;
     };
     if (op.kind == "ReadOp") {
@@ -583,7 +595,8 @@ public:
         return false;
       if (op.results.size() != 1 ||
           valueType(op.results.front()).type != storage.entry.type)
-        return invalid(path.field("result"), "invalid Storage read result");
+        return reportInvalid(path.field("result"),
+                             "invalid Storage read result");
       return true;
     }
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
@@ -591,7 +604,8 @@ public:
         return false;
       if (valueType(op.value).type !=
           storageMember(storage.entry, op.path).type)
-        return invalid(path.field("value"), "invalid Storage write value");
+        return reportInvalid(path.field("value"),
+                             "invalid Storage write value");
       return true;
     }
     auto &function =
@@ -601,18 +615,18 @@ public:
     if (function.inputs.size() != op.parameters.size() + 1 ||
         function.inputs.empty() ||
         function.inputs.front().type != storage.entry.type)
-      return invalid(path, "invalid Storage callback signature");
+      return reportInvalid(path, "invalid Storage callback signature");
     auto paramsPath = path.field("params");
     for (auto parameter : llvm::enumerate(op.parameters))
       if (function.inputs[parameter.index() + 1].type !=
           valueType(parameter.value()).type)
-        return invalid(paramsPath.index(parameter.index()),
-                       "invalid Storage callback parameter");
+        return reportInvalid(paramsPath.index(parameter.index()),
+                             "invalid Storage callback parameter");
     if (op.kind == "UpdateOp") {
       if (!guard())
         return false;
       if (function.output.type != storage.entry.type)
-        return invalid(path, "invalid Storage update result");
+        return reportInvalid(path, "invalid Storage update result");
       return true;
     }
     if (op.kind == "CamWriteOp") {
@@ -621,13 +635,13 @@ public:
       if (function.output.type != firrtl::UIntType::get(&context, 1) ||
           valueType(op.value).type !=
               storageMember(storage.entry, op.path).type)
-        return invalid(path, "invalid Storage CAM write");
+        return reportInvalid(path, "invalid Storage CAM write");
       return true;
     }
     unsigned count = storage.entries;
     if (op.kind == "CamQueryOp") {
       if (function.output.type != firrtl::UIntType::get(&context, 1))
-        return invalid(path, "invalid Storage predicate result");
+        return reportInvalid(path, "invalid Storage predicate result");
       if (op.query == "AnyMatch")
         count = 1;
       if (op.query == "ReadMatches")
@@ -635,7 +649,7 @@ public:
     }
     auto resultsPath = path.field("results");
     if (op.results.size() != count)
-      return invalid(resultsPath, "invalid Storage query result count");
+      return reportInvalid(resultsPath, "invalid Storage query result count");
     for (auto result : llvm::enumerate(op.results)) {
       auto expected = function.output.width;
       if (op.kind == "CamQueryOp") {
@@ -646,8 +660,8 @@ public:
               op.query == "HitIndices" ? Log2_64(storage.entries) + 1 : 1;
       }
       if (valueType(result.value()).width != expected)
-        return invalid(resultsPath.index(result.index()),
-                       "invalid Storage query result width");
+        return reportInvalid(resultsPath.index(result.index()),
+                             "invalid Storage query result width");
     }
     return true;
   }
@@ -661,7 +675,8 @@ public:
         return false;
       for (auto id : operation.value().results)
         if (!results.insert(id).second)
-          return invalid(operationPath, "multiply defined Storage result");
+          return reportInvalid(operationPath,
+                               "multiply defined Storage result");
     }
     return true;
   }
@@ -682,7 +697,7 @@ circt::ExportCpp::parseStorageDescriptors(const json::Value &input,
     if (!reader.parseStorageDescriptor(value, descriptor, path))
       return false;
     if (!ids.insert(descriptor.id).second)
-      return invalid(path.field("id"), "duplicate Storage identity");
+      return reportInvalid(path.field("id"), "duplicate Storage identity");
     result.push_back(std::move(descriptor));
     return true;
   };
