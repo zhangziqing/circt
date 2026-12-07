@@ -324,6 +324,42 @@ struct EmitSplitHGLDDPass
   }
 };
 
+static LogicalResult configureLowering(PassManager &pm, TimingScope &ts) {
+  pm.enableVerifier(verifyPasses);
+  pm.enableTiming(ts);
+  if (verbosePassExecutions)
+    pm.addInstrumentation(
+        std::make_unique<
+            VerbosePassInstrumentation<firrtl::CircuitOp, mlir::ModuleOp>>(
+            "firtool"));
+  return applyPassManagerCLOptions(pm);
+}
+
+static LogicalResult populateFIRRTLCore(PassManager &pm, firtool::FirtoolOptions &firtoolOptions,
+                                         StringRef inputPath, bool toHW) {
+  if (!highFIRRTLPassPlugin.empty())
+    if (failed(parsePassPipeline(StringRef(highFIRRTLPassPlugin), pm)))
+      return failure();
+
+  if (failed(firtool::populateCHIRRTLToLowFIRRTL(pm, firtoolOptions,
+                                                 inputPath)))
+    return failure();
+
+  if (!lowFIRRTLPassPlugin.empty())
+    if (failed(parsePassPipeline(StringRef(lowFIRRTLPassPlugin), pm)))
+      return failure();
+
+  // Lower if we are going to verilog or if lowering was specifically requested.
+  if (toHW) {
+    if (failed(firtool::populateLowFIRRTLToHW(pm, firtoolOptions)))
+      return failure();
+    if (!hwPassPlugin.empty())
+      if (failed(parsePassPipeline(StringRef(hwPassPlugin), pm)))
+        return failure();
+  }
+  return success();
+}
+
 /// Compile descriptor-owned circuits with the normal FIRRTL lowering pipeline.
 static OwningOpRef<ModuleOp> importStorageCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
   llvm::SourceMgr source;
@@ -345,11 +381,9 @@ compileStorageCircuit(ModuleOp module, firtool::FirtoolOptions &options,
     return createStringError(inconvertibleErrorCode(),
                              "invalid Storage callback Entry");
   PassManager pm(&context);
-  pm.enableVerifier(verifyPasses);
-  if (failed(applyPassManagerCLOptions(pm)) ||
+  if (failed(configureLowering(pm, ts)) ||
       failed(firtool::populatePreprocessTransforms(pm, options)) ||
-      failed(firtool::populateCHIRRTLToLowFIRRTL(pm, options, "storage.fir")) ||
-      failed(firtool::populateLowFIRRTLToHW(pm, options)) ||
+      failed(populateFIRRTLCore(pm, options, "storage.fir", true)) ||
       failed(pm.run(module)))
     return createStringError(inconvertibleErrorCode(),
                              "Storage callback lowering failed");
@@ -462,17 +496,8 @@ static LogicalResult processBuffer(
                  << " sec\n";
   }
 
-  // Apply any pass manager command line options.
   PassManager pm(&context);
-  pm.enableVerifier(verifyPasses);
-  pm.enableTiming(ts);
-  if (verbosePassExecutions)
-    pm.addInstrumentation(
-        std::make_unique<
-            VerbosePassInstrumentation<firrtl::CircuitOp, mlir::ModuleOp>>(
-            "firtool"));
-  if (failed(applyPassManagerCLOptions(pm)))
-    return failure();
+  if (failed(configureLowering(pm, ts))) return failure();
 
   if (failed(firtool::populatePreprocessTransforms(pm, firtoolOptions)))
     return failure();
@@ -485,25 +510,9 @@ static LogicalResult processBuffer(
     return printOp(*module, (*outputFile)->os());
   }
 
-  if (!highFIRRTLPassPlugin.empty())
-    if (failed(parsePassPipeline(StringRef(highFIRRTLPassPlugin), pm)))
-      return failure();
-
-  if (failed(firtool::populateCHIRRTLToLowFIRRTL(pm, firtoolOptions,
-                                                 inputFilename)))
+  if (failed(populateFIRRTLCore(pm, firtoolOptions, inputFilename, outputFormat != OutputIRFir)))
     return failure();
-
-  if (!lowFIRRTLPassPlugin.empty())
-    if (failed(parsePassPipeline(StringRef(lowFIRRTLPassPlugin), pm)))
-      return failure();
-
-  // Lower if we are going to verilog or if lowering was specifically requested.
   if (outputFormat != OutputIRFir) {
-    if (failed(firtool::populateLowFIRRTLToHW(pm, firtoolOptions)))
-      return failure();
-    if (!hwPassPlugin.empty())
-      if (failed(parsePassPipeline(StringRef(hwPassPlugin), pm)))
-        return failure();
     if (outputFormat != OutputIRHW && outputFormat != OutputCpp)
       if (failed(firtool::populateHWToSV(pm, firtoolOptions)))
         return failure();
