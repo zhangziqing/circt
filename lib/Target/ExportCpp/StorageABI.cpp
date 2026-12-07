@@ -8,12 +8,12 @@
 using namespace llvm;
 using namespace circt::ExportCpp;
 
-namespace {
-unsigned words(unsigned width) { return (width + 63) / 64; }
-std::string join(ArrayRef<std::string> names, StringRef separator = ", ") {
+static unsigned words(unsigned width) { return (width + 63) / 64; }
+static std::string join(ArrayRef<std::string> names,
+                        StringRef separator = ", ") {
   return llvm::join(names, separator);
 }
-std::string svArguments(ArrayRef<StoragePort> ports) {
+static std::string svArguments(ArrayRef<StoragePort> ports) {
   std::string result;
   for (auto &port : ports) {
     if (!result.empty())
@@ -23,7 +23,7 @@ std::string svArguments(ArrayRef<StoragePort> ports) {
   }
   return result;
 }
-std::string svValues(ArrayRef<StoragePort> arguments) {
+static std::string svValues(ArrayRef<StoragePort> arguments) {
   std::string result;
   for (auto &argument : arguments) {
     if (argument.output || argument.source.empty())
@@ -36,7 +36,7 @@ std::string svValues(ArrayRef<StoragePort> arguments) {
   }
   return result;
 }
-std::string readBridge(const StorageBridge &bridge, StringRef name) {
+static std::string readBridge(const StorageBridge &bridge, StringRef name) {
   const bool batch = bridge.kind == "batch";
   const unsigned count = batch ? bridge.count : 1;
   const auto &symbol = bridge.symbol;
@@ -81,7 +81,7 @@ std::string readBridge(const StorageBridge &bridge, StringRef name) {
          "  always_comb begin\n    " + symbol + "(" + call + ");\n" + outputs +
          "  end\nendmodule\n";
 }
-std::string queryBridge(const StorageBridge &bridge, StringRef name) {
+static std::string queryBridge(const StorageBridge &bridge, StringRef name) {
   const auto &packing = bridge.packing;
   auto &params = bridge.ports;
   const auto &symbol = bridge.symbol;
@@ -108,7 +108,7 @@ std::string queryBridge(const StorageBridge &bridge, StringRef name) {
          "(epoch" + call + ", overflow);\n" + outputs + "    end else begin\n" +
          zeros + "      overflow = 0;\n    end\n  end\nendmodule\n";
 }
-std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
+static std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
   const auto &symbol = bridge.symbol;
   std::string ports;
   for (auto &port : ArrayRef<StoragePort>(bridge.ports).drop_front())
@@ -128,7 +128,6 @@ std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
          svValues(bridge.arguments) +
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
-} // namespace
 std::string circt::ExportCpp::emitStorageBridge(const StorageBridge &bridge,
                                                 StringRef name) {
   if (bridge.kind == "read" || bridge.kind == "batch")

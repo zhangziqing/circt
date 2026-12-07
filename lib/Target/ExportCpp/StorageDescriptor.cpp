@@ -3,11 +3,12 @@
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "mlir/IR/OperationSupport.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MathExtras.h"
 #include <limits>
-#include <set>
 
 using namespace llvm;
 using namespace circt;
@@ -24,9 +25,10 @@ public:
   StorageImporter import;
   MLIRContext &context;
   std::string error;
-  void require(bool valid, StringRef message) {
+  bool require(bool valid, StringRef message) {
     if (!valid && error.empty())
       error = message.str();
+    return valid;
   }
   const json::Value &get(const json::Value &value, StringRef name) {
     if (auto *object = value.getAsObject())
@@ -76,7 +78,7 @@ public:
     }
     return result;
   }
-  EntrySchema shape(const json::Value &value) {
+  EntrySchema parseEntryShape(const json::Value &value) {
     auto kind = tag(value);
     firrtl::FIRRTLBaseType type;
     if (kind == "UIntType" || kind == "SIntType") {
@@ -91,7 +93,7 @@ public:
               : firrtl::FIRRTLBaseType(firrtl::SIntType::get(&context, width));
     } else if (kind == "BundleType") {
       llvm::SmallVector<firrtl::BundleType::BundleElement> fields;
-      std::set<std::string> names;
+      llvm::StringSet<> names;
       uint64_t width = 0;
       for (auto &field : array(get(value, "fields"))) {
         auto &pair = array(field);
@@ -101,7 +103,7 @@ public:
         auto name = text(pair[0]);
         require(!name.empty() && names.insert(name).second,
                 "duplicate or empty Storage field");
-        auto child = shape(pair[1]);
+        auto child = parseEntryShape(pair[1]);
         width += child.width;
         require(width <= std::numeric_limits<int>::max(),
                 "Storage aggregate width overflow");
@@ -114,7 +116,7 @@ public:
       type = firrtl::BundleType::get(&context, fields);
     } else if (kind == "VecType") {
       auto count = number(get(value, "size"));
-      auto child = shape(get(value, "element"));
+      auto child = parseEntryShape(get(value, "element"));
       require(count > 0 && count <= std::numeric_limits<int>::max(),
               "invalid Storage vector size");
       require(child.width && count * uint64_t(child.width) <=
@@ -131,8 +133,8 @@ public:
     require(succeeded(schema), "invalid Storage logical type");
     return succeeded(schema) ? std::move(*schema) : EntrySchema{};
   }
-  EntrySchema layout(const json::Value &value) {
-    auto result = shape(get(value, "shape"));
+  EntrySchema parseEntryLayout(const json::Value &value) {
+    auto result = parseEntryShape(get(value, "shape"));
     require(number(get(value, "totalWidth")) == result.width &&
                 text(get(value, "packing")) == "chisel-asUInt-lsb-first-v1",
             "inconsistent Storage layout");
@@ -160,7 +162,63 @@ public:
       result.push_back(id(wrapped ? get(operand, "value") : operand));
     return result;
   }
-  StorageDescriptor descriptor(const json::Value &value) {
+  bool validateCallback(const StorageFunction &callback) {
+    if (!require(bool(callback.ir), "invalid captured Storage circuit"))
+      return false;
+    auto circuits = (*callback.ir).getOps<firrtl::CircuitOp>();
+    if (!require(llvm::hasSingleElement(circuits),
+                 "Storage callback requires one circuit"))
+      return false;
+    auto modules = (*circuits.begin()).getOps<firrtl::FModuleOp>();
+    if (!require(llvm::hasSingleElement(modules),
+                 "Storage callback requires one module"))
+      return false;
+    auto function = *modules.begin();
+    if (!require(function.getName() == callback.module &&
+                     function.getNumPorts() == callback.inputs.size() + 1,
+                 "invalid captured Storage ports"))
+      return false;
+    for (unsigned i = 0; i < callback.inputs.size(); ++i)
+      if (!require(
+              function.getPortDirection(i) == firrtl::Direction::In &&
+                  (function.getPortType(i) == callback.inputs[i].type ||
+                   (i != 0 && function.getPortType(i) ==
+                                  firrtl::UIntType::get(
+                                      &context, callback.inputs[i].width))),
+              "invalid captured Storage input"))
+        return false;
+    auto output = callback.inputs.size();
+    return require(
+        function.getPortDirection(output) == firrtl::Direction::Out &&
+            (function.getPortType(output) == callback.output.type ||
+             function.getPortType(output) ==
+                 firrtl::UIntType::get(&context, callback.output.width)),
+        "invalid captured Storage output");
+  }
+  StorageFunction parseFunction(const json::Value &value,
+                                llvm::DenseSet<uint64_t> &functions) {
+    StorageFunction result;
+    result.id = id(get(value, "id"));
+    result.module = text(get(value, "module"));
+    result.body = text(get(value, "chirrtl"));
+    const bool identifier =
+        !result.module.empty() &&
+        (isAlpha(result.module.front()) || result.module.front() == '_') &&
+        llvm::all_of(result.module,
+                     [](char c) { return isAlnum(c) || c == '_'; });
+    require(functions.insert(result.id).second && identifier &&
+                !result.body.empty(),
+            "invalid Storage function");
+    for (auto &input : array(get(value, "inputs")))
+      result.inputs.push_back(parseEntryLayout(input));
+    result.output = parseEntryLayout(get(value, "output"));
+    if (!error.empty())
+      return result;
+    result.ir = import(result.body);
+    validateCallback(result);
+    return result;
+  }
+  StorageDescriptor parseStorageDescriptor(const json::Value &value) {
     StorageDescriptor result;
     auto version = number(get(value, "schemaVersion"));
     require(version == 6 || version == 7,
@@ -170,7 +228,7 @@ public:
     require(entries > 0 && entries <= std::numeric_limits<int>::max(),
             "invalid Storage capacity");
     result.entries = entries;
-    result.entry = layout(get(value, "entry"));
+    result.entry = parseEntryLayout(get(value, "entry"));
     require(get(get(value, "reset"), "synchronous").getAsBoolean() ==
                     std::optional<bool>(true) &&
                 get(get(value, "reset"), "activeHigh").getAsBoolean() ==
@@ -178,64 +236,13 @@ public:
             "Storage requires clock-sampled active-high reset");
     for (auto &item : array(get(value, "values")))
       require(
-          result.values.emplace(id(get(item, "id")), shape(get(item, "tpe")))
+          result.values
+              .emplace(id(get(item, "id")), parseEntryShape(get(item, "tpe")))
               .second,
           "duplicate Storage value");
-    std::set<uint64_t> functions;
-    for (auto &item : array(get(value, "functions"))) {
-      StorageFunction f;
-      f.id = id(get(item, "id"));
-      f.module = text(get(item, "module"));
-      f.body = text(get(item, "chirrtl"));
-      const bool identifier =
-          !f.module.empty() &&
-          (isAlpha(f.module.front()) || f.module.front() == '_') &&
-          llvm::all_of(f.module, [](char c) { return isAlnum(c) || c == '_'; });
-      require(functions.insert(f.id).second && identifier && !f.body.empty(),
-              "invalid Storage function");
-      for (auto &input : array(get(item, "inputs")))
-        f.inputs.push_back(layout(input));
-      f.output = layout(get(item, "output"));
-      if (error.empty()) {
-        f.ir = import(f.body);
-        require(bool(f.ir), "invalid captured Storage circuit");
-        if (f.ir) {
-          auto circuits = f.ir->getOps<firrtl::CircuitOp>();
-          require(llvm::hasSingleElement(circuits),
-                  "Storage callback requires one circuit");
-          if (llvm::hasSingleElement(circuits)) {
-            auto modules = (*circuits.begin()).getOps<firrtl::FModuleOp>();
-            require(llvm::hasSingleElement(modules),
-                    "Storage callback requires one module");
-            if (llvm::hasSingleElement(modules)) {
-              auto function = *modules.begin();
-              require(function.getName() == f.module &&
-                          function.getNumPorts() == f.inputs.size() + 1,
-                      "invalid captured Storage ports");
-              if (function.getNumPorts() == f.inputs.size() + 1) {
-                for (unsigned i = 0; i < f.inputs.size(); ++i)
-                  require(
-                      function.getPortDirection(i) == firrtl::Direction::In &&
-                          (function.getPortType(i) == f.inputs[i].type ||
-                           (i != 0 && function.getPortType(i) ==
-                                          firrtl::UIntType::get(
-                                              &context, f.inputs[i].width))),
-                      "invalid captured Storage input");
-                require(
-                    function.getPortDirection(f.inputs.size()) ==
-                            firrtl::Direction::Out &&
-                        (function.getPortType(f.inputs.size()) ==
-                             f.output.type ||
-                         function.getPortType(f.inputs.size()) ==
-                             firrtl::UIntType::get(&context, f.output.width)),
-                    "invalid captured Storage output");
-              }
-            }
-          }
-        }
-      }
-      result.functions.push_back(std::move(f));
-    }
+    llvm::DenseSet<uint64_t> functions;
+    for (auto &item : array(get(value, "functions")))
+      result.functions.push_back(parseFunction(item, functions));
     auto &initial = get(value, "initial");
     auto initialKind = tag(initial);
     if (initialKind == "FieldInitialState") {
@@ -245,7 +252,7 @@ public:
               "invalid Storage reset capacity");
       unsigned index = 0;
       for (auto &entry : entries) {
-        std::set<std::string> paths;
+        llvm::StringSet<> paths;
         for (auto &field : array(entry)) {
           auto selected = path(get(field, "path"));
           auto found = llvm::find_if(
@@ -270,7 +277,7 @@ public:
     } else
       require(initialKind == "UnspecifiedInitialState",
               "invalid Storage initialization");
-    std::set<uint64_t> operations;
+    llvm::DenseSet<uint64_t> operations;
     unsigned ordinal = 0;
     for (auto &item : array(get(value, "operations"))) {
       StorageOperation op;
@@ -342,7 +349,7 @@ public:
     return result;
   }
   void validate(const StorageDescriptor &storage) {
-    std::set<uint64_t> results;
+    llvm::DenseSet<uint64_t> results;
     for (auto &op : storage.operations) {
       auto valueType = [&](uint64_t id) -> const EntrySchema & {
         return storage.values.at(id);
@@ -426,9 +433,9 @@ circt::ExportCpp::parseStorageDescriptors(const json::Value &input,
                                           StorageImporter import) {
   Reader reader(context, import);
   std::vector<StorageDescriptor> result;
-  std::set<uint64_t> ids;
+  llvm::DenseSet<uint64_t> ids;
   auto add = [&](const json::Value &value) {
-    auto descriptor = reader.descriptor(value);
+    auto descriptor = reader.parseStorageDescriptor(value);
     reader.require(ids.insert(descriptor.id).second,
                    "duplicate Storage identity");
     result.push_back(std::move(descriptor));
