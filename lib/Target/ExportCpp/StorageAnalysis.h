@@ -14,6 +14,7 @@ struct StorageAnalysis {
   std::string name;
   llvm::SmallVector<FieldAccess> accesses;
 };
+int64_t storageCost(llvm::ArrayRef<unsigned> group, const StorageAnalysis &analysis);
 mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
 } // namespace circt::ExportCpp
 #endif

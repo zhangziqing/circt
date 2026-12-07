@@ -9,6 +9,7 @@
 
 #include "llvm/ADT/APInt.h"
 #include "Emitter.h"
+#include "StorageAnalysis.h"
 #include "Entry.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
@@ -987,4 +988,54 @@ std::string circt::ExportCpp::storageQueryCpp(const StorageDescriptor &s,
        << values << ");\n";
   os << "}\n";
   return result;
+}
+
+namespace { using Group = llvm::SmallVector<unsigned>; }
+LayoutPlan ExportCpp::planStorageLayout(const StorageAnalysis &analysis) {
+  llvm::SmallVector<Group> groups;
+  for (unsigned i = 0; i < analysis.entry.fields.size(); ++i)
+    groups.push_back({i});
+  for (;;) {
+    int64_t gain = 0;
+    unsigned selected = 0;
+    for (unsigned i = 0; i + 1 < groups.size(); ++i) {
+      Group merged = groups[i];
+      merged.append(groups[i + 1]);
+      unsigned width = 0;
+      bool eligible = true;
+      for (unsigned f : merged) {
+        const auto &field = analysis.entry.fields[f];
+        width += field.width;
+        const auto &access = analysis.accesses[f];
+        eligible &= field.width != 1 && !access.uncertain &&
+                    (!access.reads.empty() || !access.writes.empty());
+      }
+      if (!eligible || width > 128)
+        continue;
+      auto improvement = storageCost(groups[i], analysis) +
+                         storageCost(groups[i + 1], analysis) - storageCost(merged, analysis);
+      if (improvement > gain) {
+        gain = improvement;
+        selected = i;
+      }
+    }
+    if (!gain)
+      break;
+    groups[selected].append(groups[selected + 1]);
+    groups.erase(groups.begin() + selected + 1);
+  }
+  LayoutPlan plan;
+  plan.groupOf.resize(analysis.entry.fields.size());
+  plan.shifts.resize(analysis.entry.fields.size());
+  for (auto group : llvm::enumerate(groups)) {
+    unsigned width = 0;
+    for (unsigned field : group.value()) {
+      plan.groupOf[field] = group.index();
+      plan.shifts[field] = width;
+      width += analysis.entry.fields[field].width;
+    }
+    plan.groups.push_back(
+        {group.value(), width, storageCost(group.value(), analysis)});
+  }
+  return plan;
 }

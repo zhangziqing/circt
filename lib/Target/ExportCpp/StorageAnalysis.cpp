@@ -141,3 +141,31 @@ ExportCpp::analyzeStorage(ModuleOp module) {
   }
   return analysis;
 }
+
+// Static costs describe IR sites rather than measured execution frequencies.
+int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group, const StorageAnalysis &analysis) {
+  constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
+  std::set<unsigned> reads, writes;
+  unsigned width = 0, accesses = 0;
+  for (auto i : group) {
+    width += analysis.entry.fields[i].width;
+    const auto &access = analysis.accesses[i];
+    reads.insert(access.reads.begin(), access.reads.end());
+    writes.insert(access.writes.begin(), access.writes.end());
+    accesses += access.computes.size();
+  }
+  unsigned words = (width + 63) / 64;
+  int64_t result =
+      (reads.size() * loadCost + writes.size() * storeCost) * words;
+  if (group.size() > 1) {
+    result += accesses * extractCost;
+    for (unsigned write : writes)
+      if (llvm::any_of(group, [&](unsigned i) {
+            return !analysis.accesses[i].writes.count(write);
+          }))
+        result += rmwCost * words;
+  }
+  // Copying current/next includes the physical scalar's allocated bytes.
+  result += width <= 8 ? 1 : width <= 16 ? 2 : width <= 32 ? 4 : words * 8;
+  return result;
+}
