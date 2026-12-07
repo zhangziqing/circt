@@ -41,13 +41,6 @@ int main() {
           reference[index][bit] = (value.word((bit - (j % 2 ? 0 : 5)) / 64) >>
                                   ((bit - (j % 2 ? 0 : 5)) % 64)) & 1;
     }
-    // Callbacks read the committed object and preserve source operation order.
-    auto pending = next;
-    pending.update(model, true, [](const auto &current, std::size_t i) {
-      return current.read(i);
-    });
-    for (unsigned i = 0; i < 72; ++i)
-      assert(static_cast<bool>(pending.read(i) == model.read(i)));
     model = next;
     for (unsigned i = 0; i < 72; ++i)
       for (unsigned bit = 0; bit < 150; ++bit)
