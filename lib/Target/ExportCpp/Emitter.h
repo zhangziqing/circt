@@ -3,6 +3,7 @@
 #define CIRCT_EXPORTCPP_EMITTER_H
 
 #include "mlir/Support/LogicalResult.h"
+#include "StorageDescriptor.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -15,6 +16,51 @@ class HWModuleOp;
 namespace circt::ExportCpp {
 struct EntrySchema;
 struct LayoutPlan;
+
+struct StoragePort {
+  std::string name;
+  unsigned width;
+};
+struct StorageResultField {
+  unsigned width, offset;
+};
+struct StorageResultPacking {
+  std::vector<StorageResultField> fields;
+  unsigned words = 0;
+  explicit StorageResultPacking(llvm::ArrayRef<unsigned> widths);
+};
+std::string storageSymbol(llvm::StringRef kind, uint64_t storage);
+std::vector<StoragePort> storageCyclePorts(const StorageDescriptor &storage);
+std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);
+std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports);
+llvm::Expected<llvm::json::Object>
+storageBridge(const llvm::json::Value &request);
+
+
+struct StorageAnalysis;
+
+struct LayoutGroup {
+  llvm::SmallVector<unsigned> fields;
+  unsigned width;
+  int64_t cost;
+};
+
+/// Physical decisions computed once, before C++ emission.
+struct LayoutPlan {
+  llvm::SmallVector<LayoutGroup> groups;
+  llvm::SmallVector<unsigned> groupOf, shifts;
+};
+
+LayoutPlan planStorageLayout(const StorageAnalysis &analysis);
+
+
+std::string storageQueryCpp(const StorageDescriptor &storage,
+                            const StorageOperation &operation);
+std::string storageExecutionCpp(llvm::ArrayRef<StorageDescriptor> models);
+std::string storageLayoutContext(const StorageDescriptor &storage);
+llvm::Expected<llvm::json::Object>
+compileStoragePrograms(llvm::ArrayRef<StorageDescriptor> models,
+                       StorageCompiler compile);
 
 void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
