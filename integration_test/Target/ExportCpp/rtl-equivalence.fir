@@ -32,12 +32,17 @@ circuit ScalarCpp :
     input a : UInt<64>
     input b : UInt<64>
     input shift : UInt<8>
-    input op : UInt<5>
+    input op : UInt<6>
     output result : UInt<64>
     node a8 = bits(a, 7, 0)
     node b8 = bits(b, 7, 0)
     node a63 = bits(a, 62, 0)
     node a1 = bits(a, 0, 0)
+    wire lanes : UInt<64>[4]
+    connect lanes[0], a
+    connect lanes[1], b
+    connect lanes[2], xor(a, b)
+    connect lanes[3], not(a)
     connect result, UInt<64>(0)
     when geq(op, UInt<5>(0)) :
       connect result, bits(add(a, b), 63, 0)
@@ -103,6 +108,8 @@ circuit ScalarCpp :
       connect result, bits(add(a8, b8), 7, 0)
     when geq(op, UInt<5>(31)) :
       connect result, mux(a1, a63, bits(b, 62, 0))
+    when geq(op, UInt<6>(32)) :
+      connect result, lanes[bits(shift, 1, 0)]
 
 ;--- check.cpp
 #include "VScalarCpp.h"
@@ -136,13 +143,13 @@ int main() {
   for (auto a : values)
     for (auto b : values)
       for (auto shift : shifts)
-        for (unsigned op = 0; op != 32; ++op)
+        for (unsigned op = 0; op != 33; ++op)
           if (!check(a, b, shift, op))
             return 1;
   std::mt19937_64 random(0);
   for (unsigned i = 0; i != 128; ++i) {
     auto a = random(), b = random(), shift = random();
-    for (unsigned op = 0; op != 32; ++op)
+    for (unsigned op = 0; op != 33; ++op)
       if (!check(a, b, shift, op))
         return 1;
   }
@@ -204,9 +211,14 @@ circuit WideCpp :
     input entry : { info : { vmask : UInt<128>, data : UInt<65> }, status : { allocated : UInt<1>, blocking : UInt<1> }, padding : UInt<1239> }
     input key : UInt<128>
     input shift : UInt<8>
-    input op : UInt<3>
+    input op : UInt<4>
     output result : UInt<1434>
     wire next : { info : { vmask : UInt<128>, data : UInt<65> }, status : { allocated : UInt<1>, blocking : UInt<1> }, padding : UInt<1239> }
+    wire lanes : UInt<65>[4]
+    connect lanes[0], entry.info.data
+    connect lanes[1], bits(key, 64, 0)
+    connect lanes[2], not(entry.info.data)
+    connect lanes[3], UInt<65>(36893488147419103231)
     connect next, entry
     when eq(op, UInt<3>(1)) :
       connect next.info.vmask, xor(entry.info.vmask, key)
@@ -222,6 +234,8 @@ circuit WideCpp :
       connect next.status.allocated, eq(entry.info.vmask, key)
     when eq(op, UInt<3>(7)) :
       connect next.info.vmask, bits(dshl(entry.info.vmask, shift), 127, 0)
+    when eq(op, UInt<4>(8)) :
+      connect next.info.data, lanes[bits(shift, 1, 0)]
     connect result, cat(cat(next.info.vmask, next.info.data), cat(cat(next.status.allocated, next.status.blocking), next.padding))
 
 ;--- wide-check.cpp
@@ -257,7 +271,7 @@ int main() {
     rtl.entry_status_allocated = bits.slice<1240, 1240>().to_uint64();
     for (unsigned j = 0; j < 4; ++j) rtl.key[j] = static_cast<std::uint32_t>(key[j / 2] >> (32 * (j % 2)));
     rtl.shift = i % 256;
-    rtl.op = i % 8;
+    rtl.op = i % 9;
     rtl.eval();
     auto actual = WideCpp(bits, query, rtl.shift, rtl.op);
     auto columns = columns_WideCpp{}(Columns{bits}, 0, query, rtl.shift, rtl.op);

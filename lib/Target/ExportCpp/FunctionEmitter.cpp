@@ -141,6 +141,8 @@ private:
       ExportCpp::emitBitsRuntime(os);
     else
       os << "#include <cstdint>\n";
+    if (usesArrays && !useBits)
+      os << "#include <array>\n";
     if (entry)
       os << "#include <cstddef>\n";
     os << "\n";
@@ -182,6 +184,10 @@ private:
   LogicalResult emitOperation(Operation *op, raw_ostream &bodyOS) {
     if (op->getNumResults() != 1)
       return emitUnsupported(op);
+    if (auto create = dyn_cast<hw::ArrayCreateOp>(op))
+      return emitArrayCreate(create, bodyOS);
+    if (auto get = dyn_cast<hw::ArrayGetOp>(op))
+      return emitArrayGet(get, bodyOS);
     auto resultType = op->getResult(0).getType();
     auto resultWidth = getIntegerWidth(resultType);
     if (resultWidth < 0) {
@@ -253,6 +259,49 @@ private:
       bodyOS << " = (" << expressionText << ") & " << maskForWidth(resultWidth)
              << ";\n";
     valueNames[op->getResult(0)] = std::move(valueName);
+    return success();
+  }
+
+  LogicalResult emitArrayCreate(hw::ArrayCreateOp op, raw_ostream &bodyOS) {
+    auto type = op.getType().cast<hw::ArrayType>();
+    auto width = getIntegerWidth(type.getElementType());
+    if (width < 0)
+      return op.emitOpError("--emit-cpp requires integer array elements");
+    usesArrays = true;
+    std::string name = "v" + std::to_string(nextValue++);
+    bodyOS << "  const std::array<" << valueType(width) << ", "
+           << type.getNumElements() << "> " << name << "{{";
+    // HW arrays list the most significant element first; C++ indexes from 0.
+    for (auto element : llvm::enumerate(llvm::reverse(op.getInputs()))) {
+      if (element.index())
+        bodyOS << ", ";
+      if (failed(emitReference(op, element.value(), bodyOS)))
+        return failure();
+    }
+    bodyOS << "}};\n";
+    valueNames[op->getResult(0)] = std::move(name);
+    return success();
+  }
+
+  LogicalResult emitArrayGet(hw::ArrayGetOp op, raw_ostream &bodyOS) {
+    auto type = op.getInput().getType().cast<hw::ArrayType>();
+    auto width = getIntegerWidth(type.getElementType());
+    auto indexWidth = getIntegerWidth(op.getIndex().getType());
+    if (width < 0 || indexWidth < 0 || indexWidth > nativeIntegerWidth)
+      return op.emitOpError("--emit-cpp requires integer array elements and an "
+                            "index of at most 64 bits");
+    auto array = valueNames.find(op.getInput());
+    auto index = valueNames.find(op.getIndex());
+    if (array == valueNames.end() || index == valueNames.end())
+      return op.emitOpError("uses a value not emitted by --emit-cpp");
+    std::string position = index->second + (useBits ? ".to_uint64()" : "");
+    std::string name = "v" + std::to_string(nextValue++);
+    // Choose zero for out-of-range hardware reads without a host bounds
+    // violation.
+    bodyOS << "  const " << valueType(width) << " " << name << " = " << position
+           << " < " << type.getNumElements() << " ? " << array->second << "["
+           << position << "] : " << valueType(width) << "{0};\n";
+    valueNames[op->getResult(0)] = std::move(name);
     return success();
   }
 
@@ -583,6 +632,7 @@ private:
   raw_ostream &os;
   const ExportCpp::EntrySchema *entry;
   bool useBits;
+  bool usesArrays = false;
   llvm::DenseMap<Value, std::string> valueNames;
   unsigned nextValue = 0;
 };
