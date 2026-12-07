@@ -139,61 +139,6 @@ public:
       : import(import), context(context) {}
   StorageImporter import;
   MLIRContext &context;
-  std::string error;
-  bool require(bool valid, StringRef message) {
-    if (!valid && error.empty())
-      error = message.str();
-    return valid;
-  }
-  const json::Value &get(const json::Value &value, StringRef name) {
-    if (auto *object = value.getAsObject())
-      if (auto *field = object->get(name))
-        return *field;
-    require(false, ("missing Storage descriptor member: " + name).str());
-    static const json::Value empty(nullptr);
-    return empty;
-  }
-  const json::Array &array(const json::Value &value) {
-    if (auto *result = value.getAsArray())
-      return *result;
-    require(false, "expected Storage descriptor array");
-    static const json::Array empty;
-    return empty;
-  }
-  std::string text(const json::Value &value) {
-    if (auto result = value.getAsString())
-      return result->str();
-    require(false, "expected Storage descriptor string");
-    return {};
-  }
-  uint64_t number(const json::Value &value) {
-    auto result = value.getAsInteger();
-    require(result && *result >= 0, "expected nonnegative Storage integer");
-    return result && *result >= 0 ? *result : 0;
-  }
-  uint64_t id(const json::Value &value) { return number(get(value, "value")); }
-  std::string tag(const json::Value &value) {
-    auto name = value.getAsString() ? value.getAsString()->str()
-                                    : text(get(value, "$type"));
-    StringRef shortName(name);
-    require(shortName.consume_front("IntentionModel."),
-            "invalid Storage type tag");
-    return shortName.str();
-  }
-  std::string path(const json::Value &value) {
-    json::Path::Root path;
-    std::string result;
-    if (!parseFieldPath(value, result, path) && error.empty())
-      error = toString(path.getError());
-    return result;
-  }
-  EntrySchema parseEntryShape(const json::Value &value) {
-    json::Path::Root path;
-    EntrySchema result;
-    if (!parseEntryShape(value, result, path) && error.empty())
-      error = toString(path.getError());
-    return result;
-  }
   bool parseEntryShape(const json::Value &value, EntrySchema &result,
                        json::Path path) {
     std::string kind;
@@ -264,13 +209,6 @@ public:
       return invalid(path, "invalid Storage logical type");
     result = std::move(*schema);
     return true;
-  }
-  EntrySchema parseEntryLayout(const json::Value &value) {
-    json::Path::Root path;
-    EntrySchema result;
-    if (!parseEntryLayout(value, result, path) && error.empty())
-      error = toString(path.getError());
-    return result;
   }
   bool parseEntryLayout(const json::Value &value, EntrySchema &result,
                         json::Path path) {
@@ -348,18 +286,6 @@ public:
              firrtl::UIntType::get(&context, callback.output.width)))
       return invalid(path.field("output"), "invalid captured Storage output");
     return true;
-  }
-  StorageFunction parseFunction(const json::Value &value,
-                                llvm::DenseSet<uint64_t> &functions) {
-    json::Path::Root path;
-    StorageFunction result;
-    if (!parseFunction(value, result, path)) {
-      if (error.empty())
-        error = toString(path.getError());
-      return result;
-    }
-    require(functions.insert(result.id).second, "invalid Storage function");
-    return result;
   }
   bool parseFunction(const json::Value &value, StorageFunction &result,
                      json::Path path) {
@@ -556,58 +482,84 @@ public:
                      "invalid Storage field selection");
     return true;
   }
-  StorageDescriptor parseStorageDescriptor(const json::Value &value) {
-    StorageDescriptor result;
-    auto version = number(get(value, "schemaVersion"));
-    require(version == 6 || version == 7,
-            "unsupported Storage descriptor schema");
-    result.id = id(get(value, "id"));
-    auto entries = number(get(value, "entries"));
-    require(entries > 0 && entries <= std::numeric_limits<int>::max(),
-            "invalid Storage capacity");
+  bool parseStorageDescriptor(const json::Value &value,
+                              StorageDescriptor &result, json::Path path) {
+    json::ObjectMapper map(value, path);
+    int64_t version = 0, entries = 0;
+    if (!map || !map.map("schemaVersion", version) ||
+        !map.map("entries", entries) ||
+        !parseIdField(value, "id", result.id, path))
+      return false;
+    if (version != 6 && version != 7)
+      return invalid(path.field("schemaVersion"),
+                     "unsupported Storage descriptor schema");
+    if (entries <= 0 || entries > std::numeric_limits<int>::max())
+      return invalid(path.field("entries"), "invalid Storage capacity");
     result.entries = entries;
-    result.entry = parseEntryLayout(get(value, "entry"));
-    require(get(get(value, "reset"), "synchronous").getAsBoolean() ==
-                    std::optional<bool>(true) &&
-                get(get(value, "reset"), "activeHigh").getAsBoolean() ==
-                    std::optional<bool>(true),
-            "Storage requires clock-sampled active-high reset");
-    for (auto &item : array(get(value, "values")))
-      require(
-          result.values
-              .emplace(id(get(item, "id")), parseEntryShape(get(item, "tpe")))
-              .second,
-          "duplicate Storage value");
-    llvm::DenseSet<uint64_t> functions;
-    for (auto &item : array(get(value, "functions")))
-      result.functions.push_back(parseFunction(item, functions));
-    json::Path::Root initialPath;
-    if (!parseInitialState(get(value, "initial"), result, initialPath)) {
-      if (error.empty())
-        error = toString(initialPath.getError());
-      return result;
+    auto *entry = getField(value, "entry", path);
+    if (!entry || !parseEntryLayout(*entry, result.entry, path.field("entry")))
+      return false;
+    auto *reset = getField(value, "reset", path);
+    if (!reset)
+      return false;
+    json::ObjectMapper resetMap(*reset, path.field("reset"));
+    bool synchronous = false, activeHigh = false;
+    if (!resetMap || !resetMap.map("synchronous", synchronous) ||
+        !resetMap.map("activeHigh", activeHigh))
+      return false;
+    if (!synchronous || !activeHigh)
+      return invalid(path.field("reset"),
+                     "Storage requires clock-sampled active-high reset");
+    auto *values = getArrayField(value, "values", path);
+    if (!values)
+      return false;
+    auto valuesPath = path.field("values");
+    for (auto value : llvm::enumerate(*values)) {
+      auto valuePath = valuesPath.index(value.index());
+      uint64_t id = 0;
+      if (!parseIdField(value.value(), "id", id, valuePath))
+        return false;
+      auto *type = getField(value.value(), "tpe", valuePath);
+      EntrySchema schema;
+      if (!type || !parseEntryShape(*type, schema, valuePath.field("tpe")))
+        return false;
+      if (!result.values.emplace(id, std::move(schema)).second)
+        return invalid(valuePath.field("id"), "duplicate Storage value");
     }
-    llvm::DenseSet<uint64_t> operations;
-    unsigned ordinal = 0;
-    for (auto &item : array(get(value, "operations"))) {
+    auto *functions = getArrayField(value, "functions", path);
+    if (!functions)
+      return false;
+    llvm::DenseSet<uint64_t> functionIds;
+    auto functionsPath = path.field("functions");
+    for (auto function : llvm::enumerate(*functions)) {
+      auto functionPath = functionsPath.index(function.index());
+      StorageFunction callback;
+      if (!parseFunction(function.value(), callback, functionPath))
+        return false;
+      if (!functionIds.insert(callback.id).second)
+        return invalid(functionPath.field("id"), "duplicate Storage function");
+      result.functions.push_back(std::move(callback));
+    }
+    auto *initial = getField(value, "initial", path);
+    if (!initial || !parseInitialState(*initial, result, path.field("initial")))
+      return false;
+    auto *operations = getArrayField(value, "operations", path);
+    if (!operations)
+      return false;
+    llvm::DenseSet<uint64_t> operationIds;
+    auto operationsPath = path.field("operations");
+    for (auto operation : llvm::enumerate(*operations)) {
+      auto operationPath = operationsPath.index(operation.index());
       StorageOperation op;
-      json::Path::Root path;
-      if (!parseOperation(item, op, result, functions, ordinal++, version,
-                          path)) {
-        if (error.empty())
-          error = toString(path.getError());
-        return result;
-      }
-      require(operations.insert(op.id).second,
-              "invalid Storage operation order");
+      if (!parseOperation(operation.value(), op, result, functionIds,
+                          operation.index(), version, operationPath))
+        return false;
+      if (!operationIds.insert(op.id).second)
+        return invalid(operationPath.field("id"),
+                       "invalid Storage operation order");
       result.operations.push_back(std::move(op));
     }
-    if (error.empty()) {
-      json::Path::Root path;
-      if (!validateStorageDescriptor(result, path))
-        error = toString(path.getError());
-    }
-    return result;
+    return validateStorageDescriptor(result, path);
   }
   bool validateOperation(const StorageDescriptor &storage,
                          const StorageOperation &op, json::Path path) {
@@ -721,41 +673,50 @@ circt::ExportCpp::parseStorageDescriptors(const json::Value &input,
                                           MLIRContext &context,
                                           StorageImporter import) {
   Reader reader(context, import);
+  json::Path::Root root;
+  json::Path path(root);
   std::vector<StorageDescriptor> result;
   llvm::DenseSet<uint64_t> ids;
-  auto add = [&](const json::Value &value) {
-    auto descriptor = reader.parseStorageDescriptor(value);
-    reader.require(ids.insert(descriptor.id).second,
-                   "duplicate Storage identity");
+  auto add = [&](const json::Value &value, json::Path path) {
+    StorageDescriptor descriptor;
+    if (!reader.parseStorageDescriptor(value, descriptor, path))
+      return false;
+    if (!ids.insert(descriptor.id).second)
+      return invalid(path.field("id"), "duplicate Storage identity");
     result.push_back(std::move(descriptor));
+    return true;
   };
-  if (auto *array = input.getAsArray())
-    for (auto &value : *array)
-      add(value);
-  else
-    add(input);
-  if (!reader.error.empty())
-    return createStringError(inconvertibleErrorCode(), reader.error);
+  if (auto *array = input.getAsArray()) {
+    for (auto value : llvm::enumerate(*array))
+      if (!add(value.value(), path.index(value.index())))
+        return root.getError();
+  } else if (!add(input, path))
+    return root.getError();
   std::map<uint64_t, const StorageFunction *> functions;
-  for (auto &storage : result)
-    for (auto &function : storage.functions) {
-      auto inserted = functions.emplace(function.id, &function);
+  for (auto storage : llvm::enumerate(result)) {
+    auto storagePath = input.getAsArray() ? path.index(storage.index()) : path;
+    auto functionsPath = storagePath.field("functions");
+    for (auto function : llvm::enumerate(storage.value().functions)) {
+      auto &callback = function.value();
+      auto inserted = functions.emplace(callback.id, &callback);
       if (inserted.second)
         continue;
       const auto &previous = *inserted.first->second;
-      bool compatible = previous.module == function.module &&
-                        previous.output.type == function.output.type &&
-                        previous.inputs.size() == function.inputs.size();
+      bool compatible = previous.module == callback.module &&
+                        previous.output.type == callback.output.type &&
+                        previous.inputs.size() == callback.inputs.size();
       if (compatible)
-        for (auto pair : llvm::zip(previous.inputs, function.inputs))
+        for (auto pair : llvm::zip(previous.inputs, callback.inputs))
           compatible &= std::get<0>(pair).type == std::get<1>(pair).type;
-      reader.require(compatible && OperationEquivalence::isEquivalentTo(
-                                       *previous.ir, *function.ir,
-                                       OperationEquivalence::IgnoreLocations),
-                     "conflicting global Storage function");
+      if (!compatible || !OperationEquivalence::isEquivalentTo(
+                             *previous.ir, *callback.ir,
+                             OperationEquivalence::IgnoreLocations)) {
+        functionsPath.index(function.index())
+            .report("conflicting global Storage function");
+        return root.getError();
+      }
     }
-  if (!reader.error.empty())
-    return createStringError(inconvertibleErrorCode(), reader.error);
+  }
   llvm::sort(result, [](auto &a, auto &b) { return a.id < b.id; });
   return result;
 }
