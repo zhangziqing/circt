@@ -376,7 +376,7 @@ importStorageCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
 }
 static Expected<std::string>
 compileStorageCircuit(ModuleOp module, firtool::FirtoolOptions &options,
-                      TimingScope &ts, ExportCpp::StorageCompileKind kind) {
+                      TimingScope &ts, ExportCpp::IntentionCompileKind kind) {
   auto &context = *module.getContext();
   std::string result;
   raw_string_ostream os(result);
@@ -391,7 +391,7 @@ compileStorageCircuit(ModuleOp module, firtool::FirtoolOptions &options,
     return createStringError(inconvertibleErrorCode(),
                              "Storage callback lowering failed");
   auto emitted =
-      kind == ExportCpp::StorageCompileKind::Predicate
+      kind == ExportCpp::IntentionCompileKind::Predicate
           ? ExportCpp::exportCppPredicate(module, os, cppDisableFilter)
           : ExportCpp::exportCpp(module, os);
   if (failed(emitted))
@@ -415,7 +415,7 @@ static LogicalResult processBuffer(
     return ExportCpp::exportCppStorage(
         sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
         (*outputFile)->os(),
-        [&](ModuleOp module, ExportCpp::StorageCompileKind kind) {
+        [&](ModuleOp module, ExportCpp::IntentionCompileKind kind) {
           return compileStorageCircuit(module, firtoolOptions, ts, kind);
         },
         context,

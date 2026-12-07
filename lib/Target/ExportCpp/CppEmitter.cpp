@@ -805,7 +805,7 @@ std::string constant(unsigned width, StringRef decimal) {
     result += (i ? ", " : "") + word(i);
   return result + "}})";
 }
-void readFunctions(raw_ostream &os, const StorageIR &s,
+void readFunctions(raw_ostream &os, const IntentionIR &s,
                    ArrayRef<StorageBridge> interfaces) {
   auto found =
       llvm::find_if(interfaces, [](auto &b) { return b.kind == "read"; });
@@ -842,7 +842,7 @@ void readFunctions(raw_ostream &os, const StorageIR &s,
   }
   os << "}\n";
 }
-void cycleFunction(raw_ostream &os, const StorageIR &s,
+void cycleFunction(raw_ostream &os, const IntentionIR &s,
                    const StorageBridge &bridge) {
   const auto &ports = bridge.ports;
   os << "extern \"C\" void " << bridge.symbol << "("
@@ -889,7 +889,7 @@ void cycleFunction(raw_ostream &os, const StorageIR &s,
 }
 } // namespace
 std::string circt::ExportCpp::storageExecutionCpp(
-    ArrayRef<StorageIR> models,
+    ArrayRef<IntentionIR> models,
     ArrayRef<std::vector<StorageBridge>> interfaces) {
   std::string result;
   raw_string_ostream os(result);
@@ -923,8 +923,8 @@ std::string circt::ExportCpp::storageExecutionCpp(
   return result;
 }
 
-std::string circt::ExportCpp::storageQueryCpp(const StorageIR &s,
-                                              const StorageOperation &op,
+std::string circt::ExportCpp::storageQueryCpp(const IntentionIR &s,
+                                              const IntentionOperation &op,
                                               const StorageBridge &bridge) {
   const auto &widths = bridge.results;
   const auto &packing = bridge.packing;
@@ -991,7 +991,8 @@ std::string circt::ExportCpp::storageQueryCpp(const StorageIR &s,
 namespace {
 using Group = llvm::SmallVector<unsigned>;
 }
-PhysicalLayout ExportCpp::planPhysicalLayout(const StorageAnalysis &analysis) {
+PhysicalLayout
+ExportCpp::planPhysicalLayout(const IntentionAnalysis &analysis) {
   llvm::SmallVector<Group> groups;
   for (unsigned i = 0; i < analysis.entry.fields.size(); ++i)
     groups.push_back({i});
@@ -1251,7 +1252,7 @@ void circt::ExportCpp::emitStorageRuntime(llvm::raw_ostream &os) {
   os << runtime;
 }
 std::string circt::ExportCpp::storageFunctionBindings(
-    const std::map<uint64_t, const StorageFunction *> &functions,
+    const std::map<uint64_t, const IntentionFunction *> &functions,
     const std::set<uint64_t> &predicates) {
   std::string header =
       "// Generated Storage callables. Do not edit.\n#pragma once\n";

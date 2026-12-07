@@ -136,9 +136,9 @@ namespace {
 // a second language. Decimal reset strings are retained without host rounding.
 class Reader {
 public:
-  Reader(MLIRContext &context, StorageImporter import)
+  Reader(MLIRContext &context, IntentionImporter import)
       : import(import), context(context) {}
-  StorageImporter import;
+  IntentionImporter import;
   MLIRContext &context;
   bool parseEntryShape(const json::Value &value, EntryLayout &result,
                        json::Path path) {
@@ -260,7 +260,7 @@ public:
       return reportInvalid(leavesPath, "unexpected Storage logical leaf");
     return true;
   }
-  bool validateCallback(const StorageFunction &callback, json::Path path) {
+  bool validateCallback(const IntentionFunction &callback, json::Path path) {
     if (!callback.ir)
       return reportInvalid(path.field("chirrtl"),
                            "invalid captured Storage circuit");
@@ -294,7 +294,7 @@ public:
                            "invalid captured Storage output");
     return true;
   }
-  bool parseFunction(const json::Value &value, StorageFunction &result,
+  bool parseFunction(const json::Value &value, IntentionFunction &result,
                      json::Path path) {
     auto *identity = getField(value, "id", path);
     if (!identity || !parseValueId(*identity, result.id, path.field("id")))
@@ -328,7 +328,7 @@ public:
     result.ir = import(result.body);
     return validateCallback(result, path);
   }
-  bool parseInitialState(const json::Value &value, StorageIR &storage,
+  bool parseInitialState(const json::Value &value, IntentionIR &storage,
                          json::Path path) {
     std::string kind;
     if (!parseTag(value, kind, path))
@@ -382,8 +382,8 @@ public:
     }
     return true;
   }
-  bool parseOperation(const json::Value &value, StorageOperation &op,
-                      const StorageIR &storage,
+  bool parseOperation(const json::Value &value, IntentionOperation &op,
+                      const IntentionIR &storage,
                       const llvm::DenseSet<uint64_t> &functions,
                       unsigned ordinal, unsigned version, json::Path path) {
     json::ObjectMapper map(value, path);
@@ -492,7 +492,7 @@ public:
                            "invalid Storage field selection");
     return true;
   }
-  bool parseStorageIR(const json::Value &value, StorageIR &result,
+  bool parseStorageIR(const json::Value &value, IntentionIR &result,
                       json::Path path) {
     json::ObjectMapper map(value, path);
     int64_t version = 0, entries = 0;
@@ -543,7 +543,7 @@ public:
     auto functionsPath = path.field("functions");
     for (auto function : llvm::enumerate(*functions)) {
       auto functionPath = functionsPath.index(function.index());
-      StorageFunction callback;
+      IntentionFunction callback;
       if (!parseFunction(function.value(), callback, functionPath))
         return false;
       if (!functionIds.insert(callback.id).second)
@@ -561,7 +561,7 @@ public:
     auto operationsPath = path.field("operations");
     for (auto operation : llvm::enumerate(*operations)) {
       auto operationPath = operationsPath.index(operation.index());
-      StorageOperation op;
+      IntentionOperation op;
       if (!parseOperation(operation.value(), op, result, functionIds,
                           operation.index(), version, operationPath))
         return false;
@@ -572,8 +572,8 @@ public:
     }
     return validateStorageIR(result, path);
   }
-  bool validateOperation(const StorageIR &storage, const StorageOperation &op,
-                         json::Path path) {
+  bool validateOperation(const IntentionIR &storage,
+                         const IntentionOperation &op, json::Path path) {
     auto valueType = [&](uint64_t id) -> const EntryLayout & {
       return storage.values.at(id);
     };
@@ -665,7 +665,7 @@ public:
     }
     return true;
   }
-  bool validateStorageIR(const StorageIR &storage, json::Path path) {
+  bool validateStorageIR(const IntentionIR &storage, json::Path path) {
     llvm::DenseSet<uint64_t> results;
     auto operationsPath = path.field("operations");
     for (auto operation : llvm::enumerate(storage.operations)) {
@@ -682,15 +682,15 @@ public:
 };
 } // namespace
 
-Expected<std::vector<StorageIR>> circt::ExportCpp::importStorageJson(
-    const json::Value &input, MLIRContext &context, StorageImporter import) {
+Expected<std::vector<IntentionIR>> circt::ExportCpp::importStorageJson(
+    const json::Value &input, MLIRContext &context, IntentionImporter import) {
   Reader reader(context, import);
   json::Path::Root root;
   json::Path path(root);
-  std::vector<StorageIR> result;
+  std::vector<IntentionIR> result;
   llvm::DenseSet<uint64_t> ids;
   auto add = [&](const json::Value &value, json::Path path) {
-    StorageIR descriptor;
+    IntentionIR descriptor;
     if (!reader.parseStorageIR(value, descriptor, path))
       return false;
     if (!ids.insert(descriptor.id).second)
@@ -704,7 +704,7 @@ Expected<std::vector<StorageIR>> circt::ExportCpp::importStorageJson(
         return root.getError();
   } else if (!add(input, path))
     return root.getError();
-  std::map<uint64_t, const StorageFunction *> functions;
+  std::map<uint64_t, const IntentionFunction *> functions;
   for (auto storage : llvm::enumerate(result)) {
     auto storagePath = input.getAsArray() ? path.index(storage.index()) : path;
     auto functionsPath = storagePath.field("functions");

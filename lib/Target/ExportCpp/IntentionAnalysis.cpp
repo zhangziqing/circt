@@ -60,7 +60,7 @@ Value aggregateRoot(Value value) {
 } // namespace
 
 namespace {
-void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
+void analyzeFunction(firrtl::FModuleOp function, IntentionAnalysis &analysis,
                      unsigned &site, bool writeback, bool fieldWrite) {
   auto entry = function.getBodyBlock()->getArgument(0);
   unsigned bulk = site++;
@@ -113,7 +113,7 @@ void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
 }
 } // namespace
 
-FailureOr<ExportCpp::StorageAnalysis>
+FailureOr<ExportCpp::IntentionAnalysis>
 ExportCpp::analyzeStorage(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
   if (!llvm::hasSingleElement(circuits)) {
@@ -126,7 +126,7 @@ ExportCpp::analyzeStorage(ModuleOp module) {
     module.emitError("C++ layout requires a typed Entry input");
     return failure();
   }
-  StorageAnalysis analysis;
+  IntentionAnalysis analysis;
   auto first = *modules.begin();
   auto schema =
       EntryLayout::get(first.getBodyBlock()->getArgument(0).getType());
@@ -156,7 +156,7 @@ ExportCpp::analyzeStorage(ModuleOp module) {
 
 // Static costs describe IR sites rather than measured execution frequencies.
 int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group,
-                               const StorageAnalysis &analysis) {
+                               const IntentionAnalysis &analysis) {
   constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
@@ -248,8 +248,9 @@ void PredicateAnalysis::collect(Value value) {
       collect(operand);
 }
 
-FailureOr<StorageAnalysis> ExportCpp::analyzeStorage(const StorageIR &storage) {
-  StorageAnalysis analysis;
+FailureOr<IntentionAnalysis>
+ExportCpp::analyzeStorage(const IntentionIR &storage) {
+  IntentionAnalysis analysis;
   analysis.entry = storage.entry;
   analysis.name = "Storage_" + std::to_string(storage.id);
   analysis.accesses.resize(analysis.entry.fields.size());

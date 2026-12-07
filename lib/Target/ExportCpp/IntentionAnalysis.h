@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#ifndef CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
-#define CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
+#ifndef CIRCT_EXPORTCPP_INTENTION_ANALYSIS_H
+#define CIRCT_EXPORTCPP_INTENTION_ANALYSIS_H
 #include "Entry.h"
 #include "llvm/ADT/DenseMap.h"
 #include <optional>
@@ -29,15 +29,15 @@ struct FieldAccess {
   std::set<unsigned> reads, writes, computes;
   bool uncertain = false;
 };
-struct StorageAnalysis {
+struct IntentionAnalysis {
   EntryLayout entry;
   std::string name;
   llvm::SmallVector<FieldAccess> accesses;
 };
 int64_t storageCost(llvm::ArrayRef<unsigned> group,
-                    const StorageAnalysis &analysis);
-struct StorageIR;
-mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
-mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageIR &storage);
+                    const IntentionAnalysis &analysis);
+struct IntentionIR;
+mlir::FailureOr<IntentionAnalysis> analyzeStorage(mlir::ModuleOp module);
+mlir::FailureOr<IntentionAnalysis> analyzeStorage(const IntentionIR &storage);
 } // namespace circt::ExportCpp
 #endif

@@ -49,7 +49,7 @@ std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);
 std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports,
                               llvm::ArrayRef<StoragePort> arguments);
 
-struct StorageAnalysis;
+struct IntentionAnalysis;
 
 struct LayoutGroup {
   llvm::SmallVector<unsigned> fields;
@@ -63,18 +63,18 @@ struct PhysicalLayout {
   llvm::SmallVector<unsigned> groupOf, shifts;
 };
 
-PhysicalLayout planPhysicalLayout(const StorageAnalysis &analysis);
+PhysicalLayout planPhysicalLayout(const IntentionAnalysis &analysis);
 
-std::string storageQueryCpp(const StorageIR &storage,
-                            const StorageOperation &operation,
+std::string storageQueryCpp(const IntentionIR &storage,
+                            const IntentionOperation &operation,
                             const StorageBridge &bridge);
 std::string
-storageExecutionCpp(llvm::ArrayRef<StorageIR> models,
+storageExecutionCpp(llvm::ArrayRef<IntentionIR> models,
                     llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
 
 void emitStorageRuntime(llvm::raw_ostream &os);
 std::string storageFunctionBindings(
-    const std::map<uint64_t, const StorageFunction *> &functions,
+    const std::map<uint64_t, const IntentionFunction *> &functions,
     const std::set<uint64_t> &predicates);
 void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,

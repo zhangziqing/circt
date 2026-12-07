@@ -20,7 +20,7 @@ using namespace mlir;
 
 static Expected<json::Object> storageBridge(const json::Value &request);
 static Expected<std::vector<StorageBridge>>
-prepareStorageInterfaces(const StorageIR &storage);
+prepareStorageInterfaces(const IntentionIR &storage);
 
 namespace {
 bool isMetadataOperation(Operation &op) {
@@ -203,10 +203,10 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
                      planPhysicalLayout(*analysis), os);
 }
 
-static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
-                                               StorageCompiler compile) {
+static Expected<json::Object> compileStorageIR(ArrayRef<IntentionIR> models,
+                                               IntentionCompiler compile) {
   json::Object files;
-  std::map<uint64_t, const StorageFunction *> functions;
+  std::map<uint64_t, const IntentionFunction *> functions;
   std::set<uint64_t> predicates;
   std::vector<std::vector<StorageBridge>> interfaces;
   for (auto &s : models) {
@@ -237,8 +237,8 @@ static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
   for (auto &item : functions) {
     auto &f = *item.second;
     auto predicate = predicates.count(f.id);
-    auto source = compile(*f.ir, predicate ? StorageCompileKind::Predicate
-                                           : StorageCompileKind::Function);
+    auto source = compile(*f.ir, predicate ? IntentionCompileKind::Predicate
+                                           : IntentionCompileKind::Function);
     if (!source)
       return source.takeError();
     auto path = "storage_functions/function_" + std::to_string(f.id) + ".hpp";
@@ -256,11 +256,9 @@ static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
   return std::move(files);
 }
 
-mlir::LogicalResult circt::ExportCpp::exportCppStorage(StringRef input,
-                                                       raw_ostream &os,
-                                                       StorageCompiler compile,
-                                                       MLIRContext &context,
-                                                       StorageImporter import) {
+mlir::LogicalResult circt::ExportCpp::exportCppStorage(
+    StringRef input, raw_ostream &os, IntentionCompiler compile,
+    MLIRContext &context, IntentionImporter import) {
   auto value = json::parse(input);
   if (!value)
     return emitError(UnknownLoc::get(&context), toString(value.takeError()));
@@ -376,7 +374,7 @@ orderCyclePorts(std::vector<StoragePort> ports) {
   return ports;
 }
 
-static std::vector<StoragePort> storageCyclePorts(const StorageIR &storage) {
+static std::vector<StoragePort> storageCyclePorts(const IntentionIR &storage) {
   std::vector<StoragePort> ports{{"reset", 1}};
   unsigned index = 0;
   for (auto &op : storage.operations)
@@ -574,7 +572,7 @@ circt::ExportCpp::exportCppStorageABI(StringRef input, raw_ostream &os,
 }
 
 static Expected<std::vector<StorageBridge>>
-prepareStorageInterfaces(const StorageIR &storage) {
+prepareStorageInterfaces(const IntentionIR &storage) {
   std::vector<StorageBridge> requests;
   unsigned reads = 0;
   for (auto &op : storage.operations) {
