@@ -218,9 +218,12 @@ public:
           if (found != result.entry.members.end()) {
             auto decimal = text(get(field, "value"));
             APInt bits;
-            require(!decimal.empty() && llvm::all_of(decimal, [](char c) { return isDigit(c); }) &&
-                    !StringRef(decimal).getAsInteger(10, bits) && bits.getActiveBits() <= found->width,
-                    "Storage reset value exceeds its field width");
+            require(
+                !decimal.empty() &&
+                    llvm::all_of(decimal, [](char c) { return isDigit(c); }) &&
+                    !StringRef(decimal).getAsInteger(10, bits) &&
+                    bits.getActiveBits() <= found->width,
+                "Storage reset value exceeds its field width");
             result.resets.push_back({index, *found, decimal});
           }
         }
@@ -235,96 +238,146 @@ public:
       StorageOperation op;
       op.id = id(get(item, "id"));
       op.kind = tag(item);
-      require(number(get(item, "ordinal")) == ordinal++ && operations.insert(op.id).second, "invalid Storage operation order");
+      require(number(get(item, "ordinal")) == ordinal++ &&
+                  operations.insert(op.id).second,
+              "invalid Storage operation order");
       auto operand = [&](StringRef name) {
         auto valueId = id(get(get(item, name), "value"));
         require(result.values.count(valueId), "unresolved Storage operand");
         return valueId;
       };
-      if (op.kind == "ReadOp") { op.index = operand("index"); op.results.push_back(id(get(item, "result"))); }
-      else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
-        op.guard = operand("guard"); op.index = operand("index"); op.value = operand("value");
-        if (op.kind == "WriteFieldOp") op.path = path(get(item, "fieldPath"));
+      if (op.kind == "ReadOp") {
+        op.index = operand("index");
+        op.results.push_back(id(get(item, "result")));
+      } else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
+        op.guard = operand("guard");
+        op.index = operand("index");
+        op.value = operand("value");
+        if (op.kind == "WriteFieldOp")
+          op.path = path(get(item, "fieldPath"));
       } else if (op.kind == "UpdateOp" || op.kind == "ForeachOp") {
         op.function = id(get(item, "transform"));
-        if (version >= 7) op.parameters = operands(get(item, "params"), true);
-        if (op.kind == "UpdateOp") op.guard = operand("guard");
-        else op.results = operands(get(item, "results"), false);
+        if (version >= 7)
+          op.parameters = operands(get(item, "params"), true);
+        if (op.kind == "UpdateOp")
+          op.guard = operand("guard");
+        else
+          op.results = operands(get(item, "results"), false);
       } else if (op.kind == "CamQueryOp" || op.kind == "CamWriteOp") {
         op.function = id(get(item, "predicate"));
         op.parameters = operands(get(item, "params"), true);
         if (op.kind == "CamWriteOp") {
-          op.guard = operand("guard"); op.value = operand("value");
+          op.guard = operand("guard");
+          op.value = operand("value");
           auto &selected = array(get(item, "fieldPath"));
           require(selected.size() <= 1, "invalid optional Storage field");
-          if (!selected.empty()) op.path = path(selected.front());
+          if (!selected.empty())
+            op.path = path(selected.front());
         } else {
           auto &query = get(item, "query");
           op.query = tag(query);
-          if (op.query == "ReadMatches") op.maxHits = number(get(query, "maxHits"));
+          if (op.query == "ReadMatches")
+            op.maxHits = number(get(query, "maxHits"));
           op.results = operands(get(item, "results"), false);
-          require(op.query == "AnyMatch" || op.query == "HitVector" || op.query == "HitIndices" ||
-                  (op.query == "ReadMatches" && op.maxHits > 0 && op.maxHits <= result.entries), "invalid Storage query");
+          require(op.query == "AnyMatch" || op.query == "HitVector" ||
+                      op.query == "HitIndices" ||
+                      (op.query == "ReadMatches" && op.maxHits > 0 &&
+                       op.maxHits <= result.entries),
+                  "invalid Storage query");
         }
-      } else require(false, "unknown Storage operation");
-      for (auto id : op.parameters) require(result.values.count(id), "unresolved Storage parameter");
-      for (auto id : op.results) require(result.values.count(id), "unresolved Storage result");
-      if (op.kind != "ReadOp" && op.kind != "WriteOp" && op.kind != "WriteFieldOp")
+      } else
+        require(false, "unknown Storage operation");
+      for (auto id : op.parameters)
+        require(result.values.count(id), "unresolved Storage parameter");
+      for (auto id : op.results)
+        require(result.values.count(id), "unresolved Storage result");
+      if (op.kind != "ReadOp" && op.kind != "WriteOp" &&
+          op.kind != "WriteFieldOp")
         require(functions.count(op.function), "unresolved Storage function");
       if (!op.path.empty())
-        require(llvm::any_of(result.entry.members, [&](auto &m) { return m.path == op.path; }), "invalid Storage field selection");
+        require(llvm::any_of(result.entry.members,
+                             [&](auto &m) { return m.path == op.path; }),
+                "invalid Storage field selection");
       result.operations.push_back(std::move(op));
     }
-    if (error.empty()) validate(result);
+    if (error.empty())
+      validate(result);
     return result;
   }
   void validate(const StorageDescriptor &storage) {
     std::set<uint64_t> results;
     for (auto &op : storage.operations) {
-      auto valueType = [&](uint64_t id) -> const StorageShape & { return storage.values.at(id); };
-      auto guard = [&] { require(valueType(op.guard).type == "UInt<1>", "Storage guard must be one bit"); };
-      auto index = [&] { require(StringRef(valueType(op.index).type).starts_with("UInt<") &&
-                                valueType(op.index).width <= 64, "Storage index must fit an unsigned word"); };
+      auto valueType = [&](uint64_t id) -> const StorageShape & {
+        return storage.values.at(id);
+      };
+      auto guard = [&] {
+        require(valueType(op.guard).type == "UInt<1>",
+                "Storage guard must be one bit");
+      };
+      auto index = [&] {
+        require(StringRef(valueType(op.index).type).starts_with("UInt<") &&
+                    valueType(op.index).width <= 64,
+                "Storage index must fit an unsigned word");
+      };
       auto &member = storageMember(storage.entry, op.path);
       if (op.kind == "ReadOp") {
         index();
-        require(op.results.size() == 1 && valueType(op.results.front()).type == storage.entry.type,
+        require(op.results.size() == 1 &&
+                    valueType(op.results.front()).type == storage.entry.type,
                 "invalid Storage read result");
       } else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
-        guard(); index();
-        require(valueType(op.value).type == member.type, "invalid Storage write value");
+        guard();
+        index();
+        require(valueType(op.value).type == member.type,
+                "invalid Storage write value");
       } else {
-        auto f = llvm::find_if(storage.functions, [&](auto &f) { return f.id == op.function; });
-        require(f->inputs.size() == op.parameters.size() + 1 && !f->inputs.empty() &&
-                f->inputs.front().type == storage.entry.type, "invalid Storage callback signature");
+        auto f = llvm::find_if(storage.functions,
+                               [&](auto &f) { return f.id == op.function; });
+        require(f->inputs.size() == op.parameters.size() + 1 &&
+                    !f->inputs.empty() &&
+                    f->inputs.front().type == storage.entry.type,
+                "invalid Storage callback signature");
         if (f->inputs.size() == op.parameters.size() + 1)
           for (unsigned i = 0; i < op.parameters.size(); ++i)
             require(f->inputs[i + 1].type == valueType(op.parameters[i]).type,
                     "invalid Storage callback parameter");
         if (op.kind == "UpdateOp") {
-          guard(); require(f->output.type == storage.entry.type, "invalid Storage update result");
+          guard();
+          require(f->output.type == storage.entry.type,
+                  "invalid Storage update result");
         } else if (op.kind == "CamWriteOp") {
-          guard(); require(f->output.type == "UInt<1>" && valueType(op.value).type == member.type,
-                           "invalid Storage CAM write");
+          guard();
+          require(f->output.type == "UInt<1>" &&
+                      valueType(op.value).type == member.type,
+                  "invalid Storage CAM write");
         } else {
           unsigned count = storage.entries;
           if (op.kind == "CamQueryOp") {
-            require(f->output.type == "UInt<1>", "invalid Storage predicate result");
-            if (op.query == "AnyMatch") count = 1;
-            if (op.query == "ReadMatches") count = op.maxHits * 2;
+            require(f->output.type == "UInt<1>",
+                    "invalid Storage predicate result");
+            if (op.query == "AnyMatch")
+              count = 1;
+            if (op.query == "ReadMatches")
+              count = op.maxHits * 2;
           }
-          require(op.results.size() == count, "invalid Storage query result count");
+          require(op.results.size() == count,
+                  "invalid Storage query result count");
           for (unsigned i = 0; i < op.results.size(); ++i) {
             auto expected = f->output.width;
             if (op.kind == "CamQueryOp") {
-              if (op.query == "ReadMatches") expected = i % 2 ? 1 : storage.entry.width;
-              else expected = op.query == "HitIndices" ? Log2_64(storage.entries) + 1 : 1;
+              if (op.query == "ReadMatches")
+                expected = i % 2 ? 1 : storage.entry.width;
+              else
+                expected =
+                    op.query == "HitIndices" ? Log2_64(storage.entries) + 1 : 1;
             }
-            require(valueType(op.results[i]).width == expected, "invalid Storage query result width");
+            require(valueType(op.results[i]).width == expected,
+                    "invalid Storage query result width");
           }
         }
       }
-      for (auto id : op.results) require(results.insert(id).second, "multiply defined Storage result");
+      for (auto id : op.results)
+        require(results.insert(id).second, "multiply defined Storage result");
     }
   }
 };
@@ -337,16 +390,23 @@ circt::ExportCpp::parseStorageDescriptors(const json::Value &input) {
   std::set<uint64_t> ids;
   auto add = [&](const json::Value &value) {
     auto descriptor = reader.descriptor(value);
-    reader.require(ids.insert(descriptor.id).second, "duplicate Storage identity");
+    reader.require(ids.insert(descriptor.id).second,
+                   "duplicate Storage identity");
     result.push_back(std::move(descriptor));
   };
-  if (auto *array = input.getAsArray()) for (auto &value : *array) add(value);
-  else add(input);
-  if (!reader.error.empty()) return createStringError(inconvertibleErrorCode(), reader.error);
+  if (auto *array = input.getAsArray())
+    for (auto &value : *array)
+      add(value);
+  else
+    add(input);
+  if (!reader.error.empty())
+    return createStringError(inconvertibleErrorCode(), reader.error);
   return result;
 }
-const StorageMember &circt::ExportCpp::storageMember(const StorageShape &shape, StringRef path) {
-  auto found = llvm::find_if(shape.members, [&](auto &m) { return m.path == path; });
+const StorageMember &circt::ExportCpp::storageMember(const StorageShape &shape,
+                                                     StringRef path) {
+  auto found =
+      llvm::find_if(shape.members, [&](auto &m) { return m.path == path; });
   assert(found != shape.members.end() && "validated Storage field");
   return *found;
 }
