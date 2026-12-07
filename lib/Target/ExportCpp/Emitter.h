@@ -30,7 +30,9 @@ struct StorageResultPacking {
   explicit StorageResultPacking(llvm::ArrayRef<unsigned> widths);
 };
 std::vector<StoragePort> storageExpandedPorts(llvm::ArrayRef<StoragePort> ports);
+bool fromJSON(const llvm::json::Value &value, StoragePort &port, llvm::json::Path path);
 std::string storageSymbol(llvm::StringRef kind, uint64_t storage);
+std::vector<StoragePort> orderCyclePorts(std::vector<StoragePort> ports);
 std::vector<StoragePort> storageCyclePorts(const StorageDescriptor &storage);
 std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);
 std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports);

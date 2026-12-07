@@ -10,56 +10,9 @@
 
 using namespace llvm;
 using namespace circt::ExportCpp;
-namespace circt::ExportCpp {
-bool fromJSON(const json::Value &value, StoragePort &port, json::Path path) {
-  json::ObjectMapper map(value, path);
-  int64_t width = 0;
-  if (!map || !map.map("name", port.name) || !map.map("width", width))
-    return false;
-  if (width <= 0 || width > std::numeric_limits<int>::max() ||
-      port.name.empty() ||
-      (!isAlpha(port.name.front()) && port.name.front() != '_') ||
-      !llvm::all_of(port.name, [](char c) { return isAlnum(c) || c == '_'; })) {
-    path.report("invalid Storage port name or width");
-    return false;
-  }
-  port.width = width;
-  return true;
-}
-} // namespace circt::ExportCpp
+
 namespace {
 unsigned words(unsigned width) { return (width + 63) / 64; }
-// Pin binding order is frontend metadata; positional DPI order is
-// backend-owned.
-std::vector<StoragePort> orderCyclePorts(std::vector<StoragePort> ports) {
-  const auto number = [](StringRef text) {
-    uint64_t value = 0;
-    return text.getAsInteger(10, value) ? std::numeric_limits<uint64_t>::max()
-                                        : value;
-  };
-  const auto key = [&](const StoragePort &port) {
-    using Key = std::tuple<unsigned, uint64_t, unsigned, uint64_t, std::string>;
-    StringRef name(port.name);
-    if (name == "reset")
-      return Key{0, 0, 0, 0, {}};
-    bool function = name.consume_front("function_");
-    unsigned kind = 0;
-    if (name.consume_front("guard_"))
-      kind = 0;
-    else if (name.consume_front(function ? "parameter_" : "index_"))
-      kind = 1;
-    else if (name.consume_front("value_"))
-      kind = 2;
-    else
-      return Key{3, 0, 0, 0, port.name};
-    auto pieces = name.split('_');
-    return Key{function ? 2 : 1, number(pieces.first), kind,
-               pieces.second.empty() ? 0 : number(pieces.second), port.name};
-  };
-  llvm::sort(ports, [&](auto &a, auto &b) { return key(a) < key(b); });
-  return ports;
-}
-
 std::string join(ArrayRef<std::string> names, StringRef separator = ", ") {
   return llvm::join(names, separator);
 }
@@ -230,33 +183,6 @@ std::string cycleBridge(const Bridge &bridge, StringRef name) {
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
 } // namespace
-std::vector<StoragePort>
-circt::ExportCpp::storageCyclePorts(const StorageDescriptor &storage) {
-  std::vector<StoragePort> ports{{"reset", 1}};
-  unsigned index = 0;
-  for (auto &op : storage.operations)
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
-      auto suffix = std::to_string(index++);
-      ports.push_back({"guard_" + suffix, 1});
-      ports.push_back({"index_" + suffix, storage.values.at(op.index).width});
-      ports.push_back({"value_" + suffix, storage.values.at(op.value).width});
-    }
-  for (auto &op : storage.operations) {
-    auto suffix = std::to_string(op.id);
-    if (op.kind == "UpdateOp" || op.kind == "CamWriteOp")
-      ports.push_back({"function_guard_" + suffix, 1});
-    if (op.kind == "CamWriteOp" || op.kind == "UpdateOp") {
-      for (unsigned i = 0; i < op.parameters.size(); ++i)
-        ports.push_back(
-            {"function_parameter_" + suffix + "_" + std::to_string(i),
-             storage.values.at(op.parameters[i]).width});
-      if (op.kind == "CamWriteOp")
-        ports.push_back(
-            {"function_value_" + suffix, storage.values.at(op.value).width});
-    }
-  }
-  return orderCyclePorts(std::move(ports));
-}
 Expected<json::Object>
 circt::ExportCpp::storageBridge(const json::Value &request) {
   Bridge bridge;
