@@ -25,10 +25,10 @@ std::string circt::ExportCpp::storageSymbol(StringRef kind, uint64_t storage) {
 namespace circt::ExportCpp {
 bool fromJSON(const json::Value &value, StoragePort &port, json::Path path) {
   json::ObjectMapper map(value, path);
-  int width = 0;
+  int64_t width = 0;
   if (!map || !map.map("name", port.name) || !map.map("width", width))
     return false;
-  if (width <= 0 || port.name.empty() ||
+  if (width <= 0 || width > std::numeric_limits<int>::max() || port.name.empty() ||
       (!isAlpha(port.name.front()) && port.name.front() != '_') ||
       !llvm::all_of(port.name, [](char c) { return isAlnum(c) || c == '_'; })) {
     path.report("invalid Storage port name or width");
@@ -79,7 +79,7 @@ std::string svValues(ArrayRef<StoragePort> ports) {
   }
   return result;
 }
-std::vector<StoragePort> named(StringRef prefix, ArrayRef<int> widths) {
+std::vector<StoragePort> named(StringRef prefix, ArrayRef<int64_t> widths) {
   std::vector<StoragePort> ports;
   for (unsigned i = 0; i < widths.size(); ++i)
     ports.push_back({(prefix + Twine(i)).str(), unsigned(widths[i])});
@@ -87,19 +87,33 @@ std::vector<StoragePort> named(StringRef prefix, ArrayRef<int> widths) {
 }
 struct Bridge {
   std::string kind;
-  uint64_t storage = 0, op = 0, function = 0;
-  int width = 0, count = 0;
+  int64_t storage = 0, op = 0, function = 0;
+  int64_t width = 0, count = 0;
   bool initialized = false, overflow = false;
-  std::vector<int> parameters, results;
+  std::vector<int64_t> parameters, results;
   std::vector<StoragePort> ports;
   std::vector<std::string> guards;
 };
 bool fromJSON(const json::Value &value, Bridge &bridge, json::Path path) {
   json::ObjectMapper map(value, path);
+  const auto id = [&](StringRef key, int64_t &out, bool optional = false) {
+    auto *object = value.getAsObject();
+    auto *field = object ? object->get(key) : nullptr;
+    if (!field && optional) return true;
+    if (field) {
+      if (auto text = field->getAsString()) {
+        if (!text->getAsInteger(10, out)) return true;
+      } else if (auto number = field->getAsInteger()) {
+        out = *number;
+        return true;
+      }
+    }
+    path.field(key).report("expected Storage integer identity");
+    return false;
+  };
   return map && map.map("kind", bridge.kind) &&
-         map.map("storage", bridge.storage) &&
-         map.mapOptional("op", bridge.op) &&
-         map.mapOptional("function", bridge.function) &&
+         id("storage", bridge.storage) && id("op", bridge.op, true) &&
+         id("function", bridge.function, true) &&
          map.mapOptional("width", bridge.width) &&
          map.mapOptional("count", bridge.count) &&
          map.mapOptional("initialized", bridge.initialized) &&
@@ -264,7 +278,9 @@ circt::ExportCpp::storageBridge(const json::Value &request) {
   json::Path::Root path;
   if (!fromJSON(request, bridge, path))
     return path.getError();
-  auto positive = [](int width) { return width > 0; };
+  auto positive = [](int64_t width) { return width > 0 && width <= std::numeric_limits<int>::max(); };
+  if (bridge.storage < 0 || bridge.op < 0 || bridge.function < 0)
+    return createStringError(inconvertibleErrorCode(), "invalid Storage bridge identity");
   if (!llvm::all_of(bridge.parameters, positive) ||
       !llvm::all_of(bridge.results, positive))
     return createStringError(inconvertibleErrorCode(),
@@ -288,7 +304,7 @@ circt::ExportCpp::storageBridge(const json::Value &request) {
   std::string name, source;
   if (bridge.kind == "read" || bridge.kind == "batch") {
     if (!positive(bridge.width) ||
-        (bridge.kind == "batch" && bridge.count <= 0))
+        (bridge.kind == "batch" && !positive(bridge.count)))
       return createStringError(inconvertibleErrorCode(),
                                "invalid Storage read bridge");
     name = bridge.kind == "read"

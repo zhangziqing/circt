@@ -147,6 +147,14 @@ circt::ExportCpp::exportCppStorage(StringRef input, raw_ostream &os,
     errs() << toString(files.takeError()) << "\n";
     return mlir::failure();
   }
+  auto addDescriptor = [&](const json::Value &descriptor) {
+    const auto id = descriptor.getAsObject()->getObject("id")->getInteger("value");
+    (*files)["storage-" + std::to_string(*id) + ".json"] =
+        formatv("{0:2}", descriptor).str();
+  };
+  if (auto *array = value->getAsArray())
+    for (auto &descriptor : *array) addDescriptor(descriptor);
+  else addDescriptor(*value);
   os << formatv("{0:2}",
                 json::Value(json::Object{{"files", std::move(*files)}}));
   return mlir::success();
