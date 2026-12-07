@@ -190,8 +190,11 @@ public:
       f.id = id(get(item, "id"));
       f.module = text(get(item, "module"));
       f.body = text(get(item, "chirrtl"));
-      require(functions.insert(f.id).second && !f.module.empty() &&
-                  !f.body.empty(),
+      const bool identifier =
+          !f.module.empty() &&
+          (isAlpha(f.module.front()) || f.module.front() == '_') &&
+          llvm::all_of(f.module, [](char c) { return isAlnum(c) || c == '_'; });
+      require(functions.insert(f.id).second && identifier && !f.body.empty(),
               "invalid Storage function");
       for (auto &input : array(get(item, "inputs")))
         f.inputs.push_back(layout(input));

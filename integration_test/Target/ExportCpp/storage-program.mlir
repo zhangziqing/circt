@@ -99,6 +99,7 @@ for change in [{"schemaVersion": 5}, {"entries": 0}, {"entry": layout(0)},
 bad_function = {**model["functions"][0], "chirrtl": function.replace(
     "    connect result,", "    reg state : UInt<1>, clock\n    connect result,")}
 compile_model({**model, "functions": [bad_function]}, False)
+compile_model({**model, "functions": [{**model["functions"][0], "module": "invalid-name"}]}, False)
 
 //--- check.cpp
 #include "storage_dpi.cpp"
