@@ -14,6 +14,52 @@ using namespace llvm;
 using namespace circt;
 using namespace mlir;
 using namespace circt::ExportCpp;
+
+static bool invalid(json::Path path, StringLiteral message) {
+  path.report(message);
+  return false;
+}
+
+static const json::Value *getField(const json::Value &value, StringLiteral name,
+                                   json::Path path) {
+  auto *object = value.getAsObject();
+  if (!object) {
+    path.report("expected Storage descriptor object");
+    return nullptr;
+  }
+  auto *field = object->get(name);
+  if (!field)
+    path.field(name).report("missing Storage descriptor member");
+  return field;
+}
+
+static const json::Array *getArrayField(const json::Value &value,
+                                        StringLiteral name, json::Path path) {
+  auto *field = getField(value, name, path);
+  if (!field)
+    return nullptr;
+  auto *array = field->getAsArray();
+  if (!array)
+    path.field(name).report("expected Storage descriptor array");
+  return array;
+}
+
+static bool parseTag(const json::Value &value, std::string &result,
+                     json::Path path) {
+  if (auto text = value.getAsString())
+    result = text->str();
+  else {
+    json::ObjectMapper map(value, path);
+    if (!map || !map.map("$type", result))
+      return false;
+  }
+  StringRef name(result);
+  if (!name.consume_front("IntentionModel."))
+    return invalid(path, "invalid Storage type tag");
+  result = name.str();
+  return true;
+}
+
 namespace {
 // Decode the existing versioned capture format. Missing or invalid input never
 // reaches emission; callbacks remain original FIRRTL rather than expressions in
@@ -79,59 +125,82 @@ public:
     return result;
   }
   EntrySchema parseEntryShape(const json::Value &value) {
-    auto kind = tag(value);
+    json::Path::Root path;
+    EntrySchema result;
+    if (!parseEntryShape(value, result, path) && error.empty())
+      error = toString(path.getError());
+    return result;
+  }
+  bool parseEntryShape(const json::Value &value, EntrySchema &result,
+                       json::Path path) {
+    std::string kind;
+    if (!parseTag(value, kind, path))
+      return false;
+    json::ObjectMapper map(value, path);
+    if (!map)
+      return false;
     firrtl::FIRRTLBaseType type;
     if (kind == "UIntType" || kind == "SIntType") {
-      auto width = number(get(value, "width"));
-      require(width > 0 && width <= std::numeric_limits<int>::max(),
-              "invalid Storage width");
-      if (!error.empty())
-        return {};
+      int64_t width = 0;
+      if (!map.map("width", width))
+        return false;
+      if (width <= 0 || width > std::numeric_limits<int>::max())
+        return invalid(path.field("width"), "invalid Storage width");
       type =
           kind == "UIntType"
               ? firrtl::FIRRTLBaseType(firrtl::UIntType::get(&context, width))
               : firrtl::FIRRTLBaseType(firrtl::SIntType::get(&context, width));
     } else if (kind == "BundleType") {
+      auto *members = getArrayField(value, "fields", path);
+      if (!members)
+        return false;
+      if (members->empty())
+        return invalid(path.field("fields"), "empty Storage aggregate");
       llvm::SmallVector<firrtl::BundleType::BundleElement> fields;
       llvm::StringSet<> names;
       uint64_t width = 0;
-      for (auto &field : array(get(value, "fields"))) {
-        auto &pair = array(field);
-        require(pair.size() == 2, "invalid Storage bundle field");
-        if (pair.size() != 2)
-          continue;
-        auto name = text(pair[0]);
-        require(!name.empty() && names.insert(name).second,
-                "duplicate or empty Storage field");
-        auto child = parseEntryShape(pair[1]);
+      auto fieldsPath = path.field("fields");
+      for (auto member : llvm::enumerate(*members)) {
+        auto fieldPath = fieldsPath.index(member.index());
+        auto *pair = member.value().getAsArray();
+        if (!pair || pair->size() != 2)
+          return invalid(fieldPath, "invalid Storage bundle field");
+        std::string name;
+        if (!json::fromJSON((*pair)[0], name, fieldPath.index(0)))
+          return false;
+        if (name.empty() || !names.insert(name).second)
+          return invalid(fieldPath.index(0),
+                         "duplicate or empty Storage field");
+        EntrySchema child;
+        if (!parseEntryShape((*pair)[1], child, fieldPath.index(1)))
+          return false;
         width += child.width;
-        require(width <= std::numeric_limits<int>::max(),
-                "Storage aggregate width overflow");
-        if (!error.empty())
-          return {};
+        if (width > std::numeric_limits<int>::max())
+          return invalid(fieldPath, "Storage aggregate width overflow");
         fields.push_back({StringAttr::get(&context, name), false, child.type});
       }
-      require(!fields.empty(), "empty Storage aggregate");
       std::reverse(fields.begin(), fields.end());
       type = firrtl::BundleType::get(&context, fields);
     } else if (kind == "VecType") {
-      auto count = number(get(value, "size"));
-      auto child = parseEntryShape(get(value, "element"));
-      require(count > 0 && count <= std::numeric_limits<int>::max(),
-              "invalid Storage vector size");
-      require(child.width && count * uint64_t(child.width) <=
-                                 std::numeric_limits<int>::max(),
-              "Storage aggregate width overflow");
-      if (!error.empty())
-        return {};
+      int64_t count = 0;
+      if (!map.map("size", count))
+        return false;
+      if (count <= 0 || count > std::numeric_limits<int>::max())
+        return invalid(path.field("size"), "invalid Storage vector size");
+      auto *element = getField(value, "element", path);
+      EntrySchema child;
+      if (!element || !parseEntryShape(*element, child, path.field("element")))
+        return false;
+      if (count * uint64_t(child.width) > std::numeric_limits<int>::max())
+        return invalid(path, "Storage aggregate width overflow");
       type = firrtl::FVectorType::get(child.type, count);
     } else
-      require(false, "unsupported Storage logical type");
-    if (!error.empty())
-      return {};
+      return invalid(path, "unsupported Storage logical type");
     auto schema = EntrySchema::get(type);
-    require(succeeded(schema), "invalid Storage logical type");
-    return succeeded(schema) ? std::move(*schema) : EntrySchema{};
+    if (failed(schema))
+      return invalid(path, "invalid Storage logical type");
+    result = std::move(*schema);
+    return true;
   }
   EntrySchema parseEntryLayout(const json::Value &value) {
     auto result = parseEntryShape(get(value, "shape"));
