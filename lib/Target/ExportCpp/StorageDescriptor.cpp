@@ -376,6 +376,59 @@ public:
     result.ir = import(result.body);
     return validateCallback(result, path);
   }
+  bool parseInitialState(const json::Value &value, StorageDescriptor &storage,
+                         json::Path path) {
+    std::string kind;
+    if (!parseTag(value, kind, path))
+      return false;
+    if (kind == "UnspecifiedInitialState")
+      return true;
+    if (kind != "FieldInitialState")
+      return invalid(path, "invalid Storage initialization");
+    auto *entries = getArrayField(value, "fields", path);
+    if (!entries)
+      return false;
+    if (entries->size() != storage.entries)
+      return invalid(path.field("fields"), "invalid Storage reset capacity");
+    storage.initialized = true;
+    auto entriesPath = path.field("fields");
+    for (auto entry : llvm::enumerate(*entries)) {
+      auto entryPath = entriesPath.index(entry.index());
+      auto *fields = entry.value().getAsArray();
+      if (!fields)
+        return invalid(entryPath, "expected Storage reset field array");
+      llvm::StringSet<> paths;
+      for (auto field : llvm::enumerate(*fields)) {
+        auto fieldPath = entryPath.index(field.index());
+        auto *selection = getField(field.value(), "path", fieldPath);
+        std::string selected;
+        if (!selection ||
+            !parseFieldPath(*selection, selected, fieldPath.field("path")))
+          return false;
+        auto member =
+            llvm::find_if(storage.entry.fields, [&](const EntryField &field) {
+              return field.path == selected;
+            });
+        if (member == storage.entry.fields.end() ||
+            !paths.insert(selected).second)
+          return invalid(fieldPath.field("path"),
+                         "invalid Storage reset field");
+        json::ObjectMapper map(field.value(), fieldPath);
+        std::string decimal;
+        if (!map || !map.map("value", decimal))
+          return false;
+        APInt bits;
+        if (decimal.empty() ||
+            !llvm::all_of(decimal, [](char c) { return isDigit(c); }) ||
+            StringRef(decimal).getAsInteger(10, bits) ||
+            bits.getActiveBits() > member->width)
+          return invalid(fieldPath.field("value"),
+                         "Storage reset value exceeds its field width");
+        storage.resets.push_back({unsigned(entry.index()), *member, decimal});
+      }
+    }
+    return true;
+  }
   StorageDescriptor parseStorageDescriptor(const json::Value &value) {
     StorageDescriptor result;
     auto version = number(get(value, "schemaVersion"));
@@ -401,40 +454,12 @@ public:
     llvm::DenseSet<uint64_t> functions;
     for (auto &item : array(get(value, "functions")))
       result.functions.push_back(parseFunction(item, functions));
-    auto &initial = get(value, "initial");
-    auto initialKind = tag(initial);
-    if (initialKind == "FieldInitialState") {
-      result.initialized = true;
-      auto &entries = array(get(initial, "fields"));
-      require(entries.size() == result.entries,
-              "invalid Storage reset capacity");
-      unsigned index = 0;
-      for (auto &entry : entries) {
-        llvm::StringSet<> paths;
-        for (auto &field : array(entry)) {
-          auto selected = path(get(field, "path"));
-          auto found = llvm::find_if(
-              result.entry.fields, [&](auto &m) { return m.path == selected; });
-          require(found != result.entry.fields.end() &&
-                      paths.insert(selected).second,
-                  "invalid Storage reset field");
-          if (found != result.entry.fields.end()) {
-            auto decimal = text(get(field, "value"));
-            APInt bits;
-            require(
-                !decimal.empty() &&
-                    llvm::all_of(decimal, [](char c) { return isDigit(c); }) &&
-                    !StringRef(decimal).getAsInteger(10, bits) &&
-                    bits.getActiveBits() <= found->width,
-                "Storage reset value exceeds its field width");
-            result.resets.push_back({index, *found, decimal});
-          }
-        }
-        ++index;
-      }
-    } else
-      require(initialKind == "UnspecifiedInitialState",
-              "invalid Storage initialization");
+    json::Path::Root initialPath;
+    if (!parseInitialState(get(value, "initial"), result, initialPath)) {
+      if (error.empty())
+        error = toString(initialPath.getError());
+      return result;
+    }
     llvm::DenseSet<uint64_t> operations;
     unsigned ordinal = 0;
     for (auto &item : array(get(value, "operations"))) {
