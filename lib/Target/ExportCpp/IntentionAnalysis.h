@@ -34,10 +34,10 @@ struct IntentionAnalysis {
   std::string name;
   llvm::SmallVector<FieldAccess> accesses;
 };
-int64_t storageCost(llvm::ArrayRef<unsigned> group,
-                    const IntentionAnalysis &analysis);
+int64_t intentionCost(llvm::ArrayRef<unsigned> group,
+                      const IntentionAnalysis &analysis);
 struct IntentionIR;
-mlir::FailureOr<IntentionAnalysis> analyzeStorage(mlir::ModuleOp module);
-mlir::FailureOr<IntentionAnalysis> analyzeStorage(const IntentionIR &storage);
+mlir::FailureOr<IntentionAnalysis> analyzeIntention(mlir::ModuleOp module);
+mlir::FailureOr<IntentionAnalysis> analyzeIntention(const IntentionIR &storage);
 } // namespace circt::ExportCpp
 #endif

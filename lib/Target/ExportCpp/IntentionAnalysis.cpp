@@ -114,7 +114,7 @@ void analyzeFunction(firrtl::FModuleOp function, IntentionAnalysis &analysis,
 } // namespace
 
 FailureOr<ExportCpp::IntentionAnalysis>
-ExportCpp::analyzeStorage(ModuleOp module) {
+ExportCpp::analyzeIntention(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
   if (!llvm::hasSingleElement(circuits)) {
     module.emitError("C++ layout requires one Storage context circuit");
@@ -155,8 +155,8 @@ ExportCpp::analyzeStorage(ModuleOp module) {
 }
 
 // Static costs describe IR sites rather than measured execution frequencies.
-int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group,
-                               const IntentionAnalysis &analysis) {
+int64_t ExportCpp::intentionCost(llvm::ArrayRef<unsigned> group,
+                                 const IntentionAnalysis &analysis) {
   constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
@@ -249,14 +249,14 @@ void PredicateAnalysis::collect(Value value) {
 }
 
 FailureOr<IntentionAnalysis>
-ExportCpp::analyzeStorage(const IntentionIR &storage) {
+ExportCpp::analyzeIntention(const IntentionIR &storage) {
   IntentionAnalysis analysis;
   analysis.entry = storage.entry;
   analysis.name = "Storage_" + std::to_string(storage.id);
   analysis.accesses.resize(analysis.entry.fields.size());
   unsigned site = 0;
   auto mark = [&](StringRef path, bool write) {
-    auto field = storageMember(storage.entry, path);
+    auto field = intentionMember(storage.entry, path);
     unsigned at = site++;
     for (auto slice : analysis.entry.slices(field.offset, field.width)) {
       auto &access = analysis.accesses[slice.field];

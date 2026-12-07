@@ -492,8 +492,8 @@ public:
                            "invalid Storage field selection");
     return true;
   }
-  bool parseStorageIR(const json::Value &value, IntentionIR &result,
-                      json::Path path) {
+  bool parseIntentionIR(const json::Value &value, IntentionIR &result,
+                        json::Path path) {
     json::ObjectMapper map(value, path);
     int64_t version = 0, entries = 0;
     if (!map || !map.map("schemaVersion", version) ||
@@ -570,7 +570,7 @@ public:
                              "invalid Storage operation order");
       result.operations.push_back(std::move(op));
     }
-    return validateStorageIR(result, path);
+    return validateIntentionIR(result, path);
   }
   bool validateOperation(const IntentionIR &storage,
                          const IntentionOperation &op, json::Path path) {
@@ -603,7 +603,7 @@ public:
       if (!guard() || !index())
         return false;
       if (valueType(op.value).type !=
-          storageMember(storage.entry, op.path).type)
+          intentionMember(storage.entry, op.path).type)
         return reportInvalid(path.field("value"),
                              "invalid Storage write value");
       return true;
@@ -634,7 +634,7 @@ public:
         return false;
       if (function.output.type != firrtl::UIntType::get(&context, 1) ||
           valueType(op.value).type !=
-              storageMember(storage.entry, op.path).type)
+              intentionMember(storage.entry, op.path).type)
         return reportInvalid(path, "invalid Storage CAM write");
       return true;
     }
@@ -665,7 +665,7 @@ public:
     }
     return true;
   }
-  bool validateStorageIR(const IntentionIR &storage, json::Path path) {
+  bool validateIntentionIR(const IntentionIR &storage, json::Path path) {
     llvm::DenseSet<uint64_t> results;
     auto operationsPath = path.field("operations");
     for (auto operation : llvm::enumerate(storage.operations)) {
@@ -682,7 +682,7 @@ public:
 };
 } // namespace
 
-Expected<std::vector<IntentionIR>> circt::ExportCpp::importStorageJson(
+Expected<std::vector<IntentionIR>> circt::ExportCpp::importIntentionJson(
     const json::Value &input, MLIRContext &context, IntentionImporter import) {
   Reader reader(context, import);
   json::Path::Root root;
@@ -691,7 +691,7 @@ Expected<std::vector<IntentionIR>> circt::ExportCpp::importStorageJson(
   llvm::DenseSet<uint64_t> ids;
   auto add = [&](const json::Value &value, json::Path path) {
     IntentionIR descriptor;
-    if (!reader.parseStorageIR(value, descriptor, path))
+    if (!reader.parseIntentionIR(value, descriptor, path))
       return false;
     if (!ids.insert(descriptor.id).second)
       return reportInvalid(path.field("id"), "duplicate Storage identity");
@@ -732,8 +732,8 @@ Expected<std::vector<IntentionIR>> circt::ExportCpp::importStorageJson(
   llvm::sort(result, [](auto &a, auto &b) { return a.id < b.id; });
   return result;
 }
-EntryField circt::ExportCpp::storageMember(const EntryLayout &shape,
-                                           StringRef path) {
+EntryField circt::ExportCpp::intentionMember(const EntryLayout &shape,
+                                             StringRef path) {
   auto field = shape.member(path);
   assert(field && "validated Storage field");
   return *field;

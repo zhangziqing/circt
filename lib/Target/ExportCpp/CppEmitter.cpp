@@ -669,9 +669,9 @@ std::string valuePath(const ExportCpp::EntryLayout &entry,
 }
 } // namespace
 
-LogicalResult ExportCpp::emitStorage(const EntryLayout &entry, StringRef name,
-                                     const PhysicalLayout &layout,
-                                     llvm::raw_ostream &os) {
+LogicalResult ExportCpp::emitIntention(const EntryLayout &entry, StringRef name,
+                                       const PhysicalLayout &layout,
+                                       llvm::raw_ostream &os) {
   const auto &groups = layout.groups;
   os << "#pragma once\n";
   emitBitsRuntime(os);
@@ -818,18 +818,18 @@ void readFunctions(raw_ostream &os, const IntentionIR &s,
   auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
   if (s.entry.width <= 64)
     os << "extern \"C\" unsigned long long " << read.symbol << "("
-       << storageCppArguments(read.arguments) << ") { return " << current
+       << intentionCppArguments(read.arguments) << ") { return " << current
        << ".read(index); }\n";
   else {
     os << "extern \"C\" void " << read.symbol << "("
-       << storageCppArguments(read.arguments)
+       << intentionCppArguments(read.arguments)
        << ") {\n  const auto value = " << current << ".read(index);\n";
     for (unsigned i = 0; i < words(s.entry.width); ++i)
       os << "  *word_" << i << " = value.word(" << i << ");\n";
     os << "}\n";
   }
   os << "extern \"C\" void " << batch.symbol << "("
-     << storageCppArguments(batch.arguments) << ") {\n";
+     << intentionCppArguments(batch.arguments) << ") {\n";
   for (unsigned i = 0; i < count; ++i) {
     os << "  const auto value_" << i << " = " << current << ".read(index_" << i
        << ");\n";
@@ -846,14 +846,14 @@ void cycleFunction(raw_ostream &os, const IntentionIR &s,
                    const IntentionBridge &bridge) {
   const auto &ports = bridge.ports;
   os << "extern \"C\" void " << bridge.symbol << "("
-     << storageCppArguments(bridge.arguments) << ") {\n"
-     << storageCppAliases(ports, bridge.arguments) << "  auto &next = storage_"
-     << s.id << "[epoch == 0];\n"
+     << intentionCppArguments(bridge.arguments) << ") {\n"
+     << intentionCppAliases(ports, bridge.arguments)
+     << "  auto &next = storage_" << s.id << "[epoch == 0];\n"
      << "  const auto &current = storage_" << s.id
      << "[epoch != 0];\n  next = current;\n";
   unsigned index = 0;
   for (auto &op : s.operations) {
-    auto field = storageMember(s.entry, op.path);
+    auto field = intentionMember(s.entry, op.path);
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
       os << "  next.write<" << field.offset << ", " << field.width << ">(guard_"
          << index << " != 0, index_" << index << ", value_" << index << ");\n";
@@ -888,7 +888,7 @@ void cycleFunction(raw_ostream &os, const IntentionIR &s,
   os << "}\n";
 }
 } // namespace
-std::string circt::ExportCpp::storageExecutionCpp(
+std::string circt::ExportCpp::intentionExecutionCpp(
     ArrayRef<IntentionIR> models,
     ArrayRef<std::vector<IntentionBridge>> interfaces) {
   std::string result;
@@ -914,18 +914,18 @@ std::string circt::ExportCpp::storageExecutionCpp(
     readFunctions(os, s, bridges);
     for (auto &op : s.operations)
       if (op.kind == "ForeachOp" || op.kind == "CamQueryOp")
-        os << storageQueryCpp(s, op, *llvm::find_if(bridges, [&](auto &b) {
-                                return b.kind == "query" &&
-                                       b.op == int64_t(op.id);
-                              }));
+        os << intentionQueryCpp(s, op, *llvm::find_if(bridges, [&](auto &b) {
+                                  return b.kind == "query" &&
+                                         b.op == int64_t(op.id);
+                                }));
     cycleFunction(os, s, bridges.back());
   }
   return result;
 }
 
-std::string circt::ExportCpp::storageQueryCpp(const IntentionIR &s,
-                                              const IntentionOperation &op,
-                                              const IntentionBridge &bridge) {
+std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
+                                                const IntentionOperation &op,
+                                                const IntentionBridge &bridge) {
   const auto &widths = bridge.results;
   const auto &packing = bridge.packing;
   const auto &parameters = bridge.ports;
@@ -935,8 +935,8 @@ std::string circt::ExportCpp::storageQueryCpp(const IntentionIR &s,
   std::string result;
   raw_string_ostream os(result);
   os << "extern \"C\" void " << bridge.symbol << "("
-     << storageCppArguments(bridge.arguments) << ") {\n"
-     << storageCppAliases(parameters, bridge.arguments)
+     << intentionCppArguments(bridge.arguments) << ") {\n"
+     << intentionCppAliases(parameters, bridge.arguments)
      << "  *overflow = 0;\n  unsigned long long *outputs[]{";
   for (unsigned i = 0; i < packing.words; ++i)
     os << (i ? ", " : "") << "word_" << i;
@@ -1013,9 +1013,9 @@ ExportCpp::planPhysicalLayout(const IntentionAnalysis &analysis) {
       }
       if (!eligible || width > 128)
         continue;
-      auto improvement = storageCost(groups[i], analysis) +
-                         storageCost(groups[i + 1], analysis) -
-                         storageCost(merged, analysis);
+      auto improvement = intentionCost(groups[i], analysis) +
+                         intentionCost(groups[i + 1], analysis) -
+                         intentionCost(merged, analysis);
       if (improvement > gain) {
         gain = improvement;
         selected = i;
@@ -1037,7 +1037,7 @@ ExportCpp::planPhysicalLayout(const IntentionAnalysis &analysis) {
       width += analysis.entry.fields[field].width;
     }
     plan.groups.push_back(
-        {group.value(), width, storageCost(group.value(), analysis)});
+        {group.value(), width, intentionCost(group.value(), analysis)});
   }
   return plan;
 }
@@ -1209,7 +1209,7 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
 }
 
 std::string
-circt::ExportCpp::storageCppArguments(ArrayRef<IntentionPort> ports) {
+circt::ExportCpp::intentionCppArguments(ArrayRef<IntentionPort> ports) {
   std::string result;
   for (auto &port : ports) {
     if (!result.empty())
@@ -1220,8 +1220,8 @@ circt::ExportCpp::storageCppArguments(ArrayRef<IntentionPort> ports) {
   return result;
 }
 std::string
-circt::ExportCpp::storageCppAliases(ArrayRef<IntentionPort> ports,
-                                    ArrayRef<IntentionPort> arguments) {
+circt::ExportCpp::intentionCppAliases(ArrayRef<IntentionPort> ports,
+                                      ArrayRef<IntentionPort> arguments) {
   std::string result;
   for (auto &port : ports)
     if (port.width > 64) {
@@ -1245,14 +1245,14 @@ void ExportCpp::emitBitsRuntime(llvm::raw_ostream &os) {
   os << runtime << "\n";
 }
 
-void circt::ExportCpp::emitStorageRuntime(llvm::raw_ostream &os) {
+void circt::ExportCpp::emitIntentionRuntime(llvm::raw_ostream &os) {
   emitBitsRuntime(os);
   static constexpr const char runtime[] =
 #include "IntentionRuntime.inc"
       ;
   os << runtime;
 }
-std::string circt::ExportCpp::storageFunctionBindings(
+std::string circt::ExportCpp::intentionFunctionBindings(
     const std::map<uint64_t, const IntentionFunction *> &functions,
     const std::set<uint64_t> &predicates) {
   std::string header =

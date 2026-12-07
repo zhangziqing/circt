@@ -202,13 +202,15 @@ static cl::opt<bool>
     cppPredicate("cpp-predicate",
                  cl::desc("Generate a C++ predicate contract from Entry IR"),
                  cl::init(false), cl::cat(mainCategory));
-static cl::opt<bool> cppStorage(
-    "cpp-storage", cl::desc("Compile captured Storage descriptors from JSON"),
-    cl::init(false), cl::cat(mainCategory));
-static cl::opt<bool> cppStorageABI(
-    "cpp-storage-abi", cl::desc("Generate a Storage simulation bridge from JSON"),
-    cl::init(false), cl::cat(mainCategory));
-static cl::opt<bool> cppStorageLayout(
+static cl::opt<bool>
+    cppIntention("cpp-storage",
+                 cl::desc("Compile captured Storage descriptors from JSON"),
+                 cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool>
+    cppIntentionABI("cpp-storage-abi",
+                    cl::desc("Generate a Storage simulation bridge from JSON"),
+                    cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool> cppIntentionLayout(
     "cpp-storage-layout",
     cl::desc("Generate one shared layout from Storage context IR"),
     cl::init(false), cl::cat(mainCategory));
@@ -363,7 +365,7 @@ static LogicalResult populateFIRRTLCore(PassManager &pm,
 
 /// Compile descriptor-owned circuits with the normal FIRRTL lowering pipeline.
 static OwningOpRef<ModuleOp>
-importStorageCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
+importIntentionCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
   llvm::SourceMgr source;
   source.AddNewSourceBuffer(
       MemoryBuffer::getMemBufferCopy(input, "storage.fir"), SMLoc());
@@ -375,8 +377,8 @@ importStorageCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
   return importFIRFile(source, &context, timer, parser);
 }
 static Expected<std::string>
-compileStorageCircuit(ModuleOp module, firtool::FirtoolOptions &options,
-                      TimingScope &ts, ExportCpp::IntentionCompileKind kind) {
+compileIntentionCircuit(ModuleOp module, firtool::FirtoolOptions &options,
+                        TimingScope &ts, ExportCpp::IntentionCompileKind kind) {
   auto &context = *module.getContext();
   std::string result;
   raw_string_ostream os(result);
@@ -406,9 +408,9 @@ static LogicalResult processBuffer(
     TimingScope &ts, llvm::SourceMgr &sourceMgr,
     std::optional<std::unique_ptr<llvm::ToolOutputFile>> &outputFile) {
 
-  if (cppStorage) {
-    if (outputFormat != OutputCpp || cppPredicate || cppStorageLayout ||
-        cppStorageABI)
+  if (cppIntention) {
+    if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout ||
+        cppIntentionABI)
       return emitError(
           UnknownLoc::get(&context),
           "Storage compilation requires --emit-cpp without other C++ modes");
@@ -416,16 +418,16 @@ static LogicalResult processBuffer(
         sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
         (*outputFile)->os(),
         [&](ModuleOp module, ExportCpp::IntentionCompileKind kind) {
-          return compileStorageCircuit(module, firtoolOptions, ts, kind);
+          return compileIntentionCircuit(module, firtoolOptions, ts, kind);
         },
         context,
         [&](StringRef input) {
-          return importStorageCircuit(context, ts, input);
+          return importIntentionCircuit(context, ts, input);
         });
   }
 
-  if (cppStorageABI) {
-    if (outputFormat != OutputCpp || cppPredicate || cppStorageLayout ||
+  if (cppIntentionABI) {
+    if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout ||
         cppDisableFilter)
       return emitError(
           UnknownLoc::get(&context),
@@ -485,7 +487,7 @@ static LogicalResult processBuffer(
   if (!module)
     return failure();
 
-  if (cppStorageLayout) {
+  if (cppIntentionLayout) {
     if (outputFormat != OutputCpp || cppPredicate || cppDisableFilter)
       return module->emitError(
           "C++ storage layout requires --emit-cpp without predicate options");
@@ -727,7 +729,7 @@ static LogicalResult executeFirtool(MLIRContext &context,
 
   // Figure out the input format if unspecified.
   if (inputFormat == InputUnspecified) {
-    if (cppStorage || cppStorageABI)
+    if (cppIntention || cppIntentionABI)
       inputFormat = InputFIRFile;
     else if (StringRef(inputFilename).ends_with(".fir"))
       inputFormat = InputFIRFile;

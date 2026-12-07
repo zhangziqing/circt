@@ -128,8 +128,8 @@ static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
          svValues(bridge.arguments) +
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
-std::string circt::ExportCpp::emitStorageBridge(const IntentionBridge &bridge,
-                                                StringRef name) {
+std::string circt::ExportCpp::emitIntentionBridge(const IntentionBridge &bridge,
+                                                  StringRef name) {
   if (bridge.kind == "read" || bridge.kind == "batch")
     return readBridge(bridge, name);
   if (bridge.kind == "query")

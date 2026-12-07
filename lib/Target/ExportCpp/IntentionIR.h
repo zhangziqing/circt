@@ -47,8 +47,8 @@ struct IntentionIR {
 };
 
 llvm::Expected<std::vector<IntentionIR>>
-importStorageJson(const llvm::json::Value &input, mlir::MLIRContext &context,
-                  IntentionImporter import);
-EntryField storageMember(const EntryLayout &shape, llvm::StringRef path);
+importIntentionJson(const llvm::json::Value &input, mlir::MLIRContext &context,
+                    IntentionImporter import);
+EntryField intentionMember(const EntryLayout &shape, llvm::StringRef path);
 } // namespace circt::ExportCpp
 #endif
