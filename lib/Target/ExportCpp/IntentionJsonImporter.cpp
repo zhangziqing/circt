@@ -140,7 +140,7 @@ public:
       : import(import), context(context) {}
   StorageImporter import;
   MLIRContext &context;
-  bool parseEntryShape(const json::Value &value, EntrySchema &result,
+  bool parseEntryShape(const json::Value &value, EntryLayout &result,
                        json::Path path) {
     std::string kind;
     if (!parseTag(value, kind, path))
@@ -180,7 +180,7 @@ public:
         if (name.empty() || !names.insert(name).second)
           return reportInvalid(fieldPath.index(0),
                                "duplicate or empty Storage field");
-        EntrySchema child;
+        EntryLayout child;
         if (!parseEntryShape((*pair)[1], child, fieldPath.index(1)))
           return false;
         width += child.width;
@@ -197,7 +197,7 @@ public:
       if (count <= 0 || count > std::numeric_limits<int>::max())
         return reportInvalid(path.field("size"), "invalid Storage vector size");
       auto *element = getField(value, "element", path);
-      EntrySchema child;
+      EntryLayout child;
       if (!element || !parseEntryShape(*element, child, path.field("element")))
         return false;
       if (count * uint64_t(child.width) > std::numeric_limits<int>::max())
@@ -205,13 +205,13 @@ public:
       type = firrtl::FVectorType::get(child.type, count);
     } else
       return reportInvalid(path, "unsupported Storage logical type");
-    auto schema = EntrySchema::get(type);
+    auto schema = EntryLayout::get(type);
     if (failed(schema))
       return reportInvalid(path, "invalid Storage logical type");
     result = std::move(*schema);
     return true;
   }
-  bool parseEntryLayout(const json::Value &value, EntrySchema &result,
+  bool parseEntryLayout(const json::Value &value, EntryLayout &result,
                         json::Path path) {
     auto *shape = getField(value, "shape", path);
     if (!shape || !parseEntryShape(*shape, result, path.field("shape")))
@@ -315,7 +315,7 @@ public:
       return false;
     auto inputsPath = path.field("inputs");
     for (auto input : llvm::enumerate(*inputs)) {
-      EntrySchema schema;
+      EntryLayout schema;
       if (!parseEntryLayout(input.value(), schema,
                             inputsPath.index(input.index())))
         return false;
@@ -530,7 +530,7 @@ public:
       if (!parseIdField(value.value(), "id", id, valuePath))
         return false;
       auto *type = getField(value.value(), "tpe", valuePath);
-      EntrySchema schema;
+      EntryLayout schema;
       if (!type || !parseEntryShape(*type, schema, valuePath.field("tpe")))
         return false;
       if (!result.values.emplace(id, std::move(schema)).second)
@@ -574,7 +574,7 @@ public:
   }
   bool validateOperation(const StorageIR &storage, const StorageOperation &op,
                          json::Path path) {
-    auto valueType = [&](uint64_t id) -> const EntrySchema & {
+    auto valueType = [&](uint64_t id) -> const EntryLayout & {
       return storage.values.at(id);
     };
     auto guard = [&] {
@@ -732,7 +732,7 @@ Expected<std::vector<StorageIR>> circt::ExportCpp::importStorageJson(
   llvm::sort(result, [](auto &a, auto &b) { return a.id < b.id; });
   return result;
 }
-EntryField circt::ExportCpp::storageMember(const EntrySchema &shape,
+EntryField circt::ExportCpp::storageMember(const EntryLayout &shape,
                                            StringRef path) {
   auto field = shape.member(path);
   assert(field && "validated Storage field");

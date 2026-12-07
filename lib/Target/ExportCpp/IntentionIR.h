@@ -16,8 +16,8 @@ struct StorageFunction {
   uint64_t id = 0;
   std::string module, body;
   mlir::OwningOpRef<mlir::ModuleOp> ir;
-  std::vector<EntrySchema> inputs;
-  EntrySchema output;
+  std::vector<EntryLayout> inputs;
+  EntryLayout output;
 };
 struct StorageOperation {
   uint64_t id = 0, function = 0, guard = 0, index = 0, value = 0;
@@ -39,8 +39,8 @@ struct StorageIR {
   uint64_t id = 0;
   unsigned entries = 0;
   bool initialized = false;
-  EntrySchema entry;
-  std::map<uint64_t, EntrySchema> values;
+  EntryLayout entry;
+  std::map<uint64_t, EntryLayout> values;
   std::vector<StorageFunction> functions;
   std::vector<StorageOperation> operations;
   std::vector<StorageReset> resets;
@@ -49,6 +49,6 @@ struct StorageIR {
 llvm::Expected<std::vector<StorageIR>>
 importStorageJson(const llvm::json::Value &input, mlir::MLIRContext &context,
                   StorageImporter import);
-EntryField storageMember(const EntrySchema &shape, llvm::StringRef path);
+EntryField storageMember(const EntryLayout &shape, llvm::StringRef path);
 } // namespace circt::ExportCpp
 #endif

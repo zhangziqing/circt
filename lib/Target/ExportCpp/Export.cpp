@@ -145,7 +145,7 @@ bool isCppIdentifier(StringRef name) {
 } // namespace
 
 LogicalResult ExportCpp::emitFunction(ModuleOp module, raw_ostream &os,
-                                      const EntrySchema *entry) {
+                                      const EntryLayout *entry) {
   SmallVector<hw::HWModuleOp> modules;
   for (Operation &op : module.getBody()->getOperations()) {
     if (auto hwModule = dyn_cast<hw::HWModuleOp>(op)) {
@@ -200,7 +200,7 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
   if (failed(analysis))
     return failure();
   return emitStorage(analysis->entry, analysis->name,
-                     planStorageLayout(*analysis), os);
+                     planPhysicalLayout(*analysis), os);
 }
 
 static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
@@ -228,7 +228,7 @@ static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
     std::string layout;
     raw_string_ostream layoutOS(layout);
     if (failed(emitStorage(analysis->entry, analysis->name,
-                           planStorageLayout(*analysis), layoutOS)))
+                           planPhysicalLayout(*analysis), layoutOS)))
       return createStringError(inconvertibleErrorCode(),
                                "Storage layout emission failed");
     files["storage_layout_" + std::to_string(s.id) + ".hpp"] =

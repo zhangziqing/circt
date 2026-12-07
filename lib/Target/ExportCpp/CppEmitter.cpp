@@ -67,7 +67,7 @@ std::string bitsType(unsigned width) {
 class FunctionEmitter {
 public:
   FunctionEmitter(hw::HWModuleOp module, raw_ostream &os,
-                  const ExportCpp::EntrySchema *entry, bool useBits)
+                  const ExportCpp::EntryLayout *entry, bool useBits)
       : module(module), os(os), entry(entry), useBits(useBits) {}
 
   LogicalResult run() {
@@ -591,7 +591,7 @@ private:
 
   hw::HWModuleOp module;
   raw_ostream &os;
-  const ExportCpp::EntrySchema *entry;
+  const ExportCpp::EntryLayout *entry;
   bool useBits;
   llvm::DenseMap<Value, std::string> valueNames;
   unsigned nextValue = 0;
@@ -617,7 +617,7 @@ bool requiresBits(hw::HWModuleOp module) {
 
 LogicalResult ExportCpp::emitFunction(hw::HWModuleOp module,
                                       llvm::raw_ostream &os,
-                                      const ExportCpp::EntrySchema *entry) {
+                                      const ExportCpp::EntryLayout *entry) {
   return FunctionEmitter(module, os, entry, requiresBits(module)).run();
 }
 
@@ -651,7 +651,7 @@ std::string valueType(firrtl::FIRRTLBaseType type, llvm::raw_ostream &os,
   return "intention::Bits<" + std::to_string(type.getBitWidthOrSentinel()) +
          (isa<firrtl::SIntType>(type) ? ", true>" : ">");
 }
-std::string valuePath(const ExportCpp::EntrySchema &entry,
+std::string valuePath(const ExportCpp::EntryLayout &entry,
                       const ExportCpp::EntryField &field) {
   std::string path = "value";
   auto type = entry.type;
@@ -669,8 +669,8 @@ std::string valuePath(const ExportCpp::EntrySchema &entry,
 }
 } // namespace
 
-LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
-                                     const LayoutPlan &layout,
+LogicalResult ExportCpp::emitStorage(const EntryLayout &entry, StringRef name,
+                                     const PhysicalLayout &layout,
                                      llvm::raw_ostream &os) {
   const auto &groups = layout.groups;
   os << "#pragma once\n";
@@ -991,7 +991,7 @@ std::string circt::ExportCpp::storageQueryCpp(const StorageIR &s,
 namespace {
 using Group = llvm::SmallVector<unsigned>;
 }
-LayoutPlan ExportCpp::planStorageLayout(const StorageAnalysis &analysis) {
+PhysicalLayout ExportCpp::planPhysicalLayout(const StorageAnalysis &analysis) {
   llvm::SmallVector<Group> groups;
   for (unsigned i = 0; i < analysis.entry.fields.size(); ++i)
     groups.push_back({i});
@@ -1025,7 +1025,7 @@ LayoutPlan ExportCpp::planStorageLayout(const StorageAnalysis &analysis) {
     groups[selected].append(groups[selected + 1]);
     groups.erase(groups.begin() + selected + 1);
   }
-  LayoutPlan plan;
+  PhysicalLayout plan;
   plan.groupOf.resize(analysis.entry.fields.size());
   plan.shifts.resize(analysis.entry.fields.size());
   for (auto group : llvm::enumerate(groups)) {
@@ -1046,7 +1046,7 @@ namespace {
 // particular, an Entry bit inside a mixed OR is not a necessary condition.
 class PredicateEmitter : public PredicateAnalysis {
 public:
-  PredicateEmitter(Value entry, const EntrySchema &schema)
+  PredicateEmitter(Value entry, const EntryLayout &schema)
       : PredicateAnalysis(entry, schema), schema(schema) {}
   std::string expression(Value value) {
     if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
@@ -1088,12 +1088,12 @@ public:
   llvm::SmallVector<Value> queries;
 
 private:
-  const EntrySchema &schema;
+  const EntryLayout &schema;
 };
 
 LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
                          ArrayRef<Value> assumptions, llvm::raw_ostream &os,
-                         const EntrySchema *entry = nullptr) {
+                         const EntryLayout *entry = nullptr) {
   IRMapping mapping;
   OwningOpRef<ModuleOp> copy(cast<ModuleOp>(original->clone(mapping)));
   auto module = *copy->getOps<hw::HWModuleOp>().begin();

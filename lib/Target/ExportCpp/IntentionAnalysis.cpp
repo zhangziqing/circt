@@ -129,7 +129,7 @@ ExportCpp::analyzeStorage(ModuleOp module) {
   StorageAnalysis analysis;
   auto first = *modules.begin();
   auto schema =
-      EntrySchema::get(first.getBodyBlock()->getArgument(0).getType());
+      EntryLayout::get(first.getBodyBlock()->getArgument(0).getType());
   analysis.name = first.getName().str();
   if (failed(schema)) {
     first.emitError(
@@ -183,7 +183,7 @@ int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group,
   return result;
 }
 
-PredicateAnalysis::PredicateAnalysis(Value entry, const EntrySchema &schema)
+PredicateAnalysis::PredicateAnalysis(Value entry, const EntryLayout &schema)
     : entry(entry) {
   for (const auto &field : schema.fields)
     if (field.width == 1)

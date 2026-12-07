@@ -58,12 +58,12 @@ struct LayoutGroup {
 };
 
 /// Physical decisions computed once, before C++ emission.
-struct LayoutPlan {
+struct PhysicalLayout {
   llvm::SmallVector<LayoutGroup> groups;
   llvm::SmallVector<unsigned> groupOf, shifts;
 };
 
-LayoutPlan planStorageLayout(const StorageAnalysis &analysis);
+PhysicalLayout planPhysicalLayout(const StorageAnalysis &analysis);
 
 std::string storageQueryCpp(const StorageIR &storage,
                             const StorageOperation &operation,
@@ -78,11 +78,11 @@ std::string storageFunctionBindings(
     const std::set<uint64_t> &predicates);
 void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
-                                 const EntrySchema *entry = nullptr);
+                                 const EntryLayout *entry = nullptr);
 mlir::LogicalResult emitFunction(hw::HWModuleOp module, llvm::raw_ostream &os,
-                                 const EntrySchema *entry = nullptr);
-mlir::LogicalResult emitStorage(const EntrySchema &entry, llvm::StringRef name,
-                                const LayoutPlan &layout,
+                                 const EntryLayout *entry = nullptr);
+mlir::LogicalResult emitStorage(const EntryLayout &entry, llvm::StringRef name,
+                                const PhysicalLayout &layout,
                                 llvm::raw_ostream &os);
 } // namespace circt::ExportCpp
 #endif

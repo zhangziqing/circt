@@ -10,7 +10,7 @@ namespace circt::ExportCpp {
 // Only complete representable conjunctive factors may be discharged.
 class PredicateAnalysis {
 public:
-  PredicateAnalysis(mlir::Value entry, const EntrySchema &schema);
+  PredicateAnalysis(mlir::Value entry, const EntryLayout &schema);
   bool dependsOnEntry(mlir::Value value);
   std::optional<unsigned> entryBit(mlir::Value value, unsigned bit = 0);
   bool representable(mlir::Value value);
@@ -30,7 +30,7 @@ struct FieldAccess {
   bool uncertain = false;
 };
 struct StorageAnalysis {
-  EntrySchema entry;
+  EntryLayout entry;
   std::string name;
   llvm::SmallVector<FieldAccess> accesses;
 };
