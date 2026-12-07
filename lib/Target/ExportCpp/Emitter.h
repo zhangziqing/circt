@@ -42,16 +42,8 @@ struct StorageBridge {
 };
 
 std::string emitStorageBridge(const StorageBridge &bridge, llvm::StringRef name);
-std::vector<StoragePort> storageExpandedPorts(llvm::ArrayRef<StoragePort> ports);
-llvm::Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge);
-llvm::Expected<std::vector<StorageBridge>> prepareStorageInterfaces(const StorageDescriptor &storage);
-std::string storageSymbol(llvm::StringRef kind, uint64_t storage);
-std::vector<StoragePort> orderCyclePorts(std::vector<StoragePort> ports);
-std::vector<StoragePort> storageCyclePorts(const StorageDescriptor &storage);
 std::string storageCppArguments(llvm::ArrayRef<StoragePort> ports);
 std::string storageCppAliases(llvm::ArrayRef<StoragePort> ports);
-llvm::Expected<llvm::json::Object>
-storageBridge(const llvm::json::Value &request);
 
 
 struct StorageAnalysis;
@@ -74,9 +66,6 @@ LayoutPlan planStorageLayout(const StorageAnalysis &analysis);
 std::string storageQueryCpp(const StorageDescriptor &storage,
                             const StorageOperation &operation, const StorageBridge &bridge);
 std::string storageExecutionCpp(llvm::ArrayRef<StorageDescriptor> models, llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
-llvm::Expected<llvm::json::Object>
-compileStoragePrograms(llvm::ArrayRef<StorageDescriptor> models,
-                       StorageCompiler compile);
 
 void emitStorageRuntime(llvm::raw_ostream &os);
 std::string storageFunctionBindings(const std::map<uint64_t, const StorageFunction *> &functions, const std::set<uint64_t> &predicates);

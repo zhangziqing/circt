@@ -16,6 +16,9 @@ using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
 
+static Expected<json::Object> storageBridge(const json::Value &request);
+static Expected<std::vector<StorageBridge>> prepareStorageInterfaces(const StorageDescriptor &storage);
+
 
 namespace {
 bool isMetadataOperation(Operation &op) {
@@ -199,8 +202,8 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
 }
 
 
-Expected<json::Object>
-circt::ExportCpp::compileStoragePrograms(ArrayRef<StorageDescriptor> models,
+static Expected<json::Object>
+compileStoragePrograms(ArrayRef<StorageDescriptor> models,
                                          StorageCompiler compile) {
   json::Object files;
   std::map<uint64_t, const StorageFunction *> functions;
@@ -304,11 +307,11 @@ StorageResultPacking::StorageResultPacking(ArrayRef<unsigned> widths) {
   }
   words = (next + 63) / 64;
 }
-std::string circt::ExportCpp::storageSymbol(StringRef kind, uint64_t storage) {
+static std::string storageSymbol(StringRef kind, uint64_t storage) {
   return ("intention_storage_" + kind + "_" + Twine(storage)).str();
 }
 
-std::vector<StoragePort> circt::ExportCpp::storageExpandedPorts(ArrayRef<StoragePort> ports) {
+static std::vector<StoragePort> storageExpandedPorts(ArrayRef<StoragePort> ports) {
   std::vector<StoragePort> result;
   for (auto &port : ports) {
     if (port.width <= 64) {
@@ -341,7 +344,7 @@ bool fromJSON(const json::Value &value, StoragePort &port, json::Path path) {
 } // namespace circt::ExportCpp
 // Pin binding order is frontend metadata; positional DPI order is
 // backend-owned.
-std::vector<StoragePort> circt::ExportCpp::orderCyclePorts(std::vector<StoragePort> ports) {
+static std::vector<StoragePort> orderCyclePorts(std::vector<StoragePort> ports) {
   const auto number = [](StringRef text) {
     uint64_t value = 0;
     return text.getAsInteger(10, value) ? std::numeric_limits<uint64_t>::max()
@@ -370,8 +373,8 @@ std::vector<StoragePort> circt::ExportCpp::orderCyclePorts(std::vector<StoragePo
   return ports;
 }
 
-std::vector<StoragePort>
-circt::ExportCpp::storageCyclePorts(const StorageDescriptor &storage) {
+static std::vector<StoragePort>
+storageCyclePorts(const StorageDescriptor &storage) {
   std::vector<StoragePort> ports{{"reset", 1}};
   unsigned index = 0;
   for (auto &op : storage.operations)
@@ -429,7 +432,7 @@ bool parseStorageBridge(const json::Value &value, StorageBridge &bridge, json::P
          map.mapOptional("guards", bridge.guards);
 }
 }
-Expected<StorageBridge> circt::ExportCpp::prepareStorageBridge(StorageBridge bridge) {
+static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
   auto positive = [](int64_t width) {
     return width > 0 && width <= std::numeric_limits<int>::max();
   };
@@ -515,7 +518,7 @@ Expected<StorageBridge> circt::ExportCpp::prepareStorageBridge(StorageBridge bri
   }
   return bridge;
 }
-Expected<json::Object> circt::ExportCpp::storageBridge(const json::Value &request) {
+static Expected<json::Object> storageBridge(const json::Value &request) {
   StorageBridge bridge;
   json::Path::Root path;
   if (!parseStorageBridge(request, bridge, path)) return path.getError();
@@ -547,7 +550,7 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorageABI(StringRef input,
   return mlir::success();
 }
 
-Expected<std::vector<StorageBridge>> circt::ExportCpp::prepareStorageInterfaces(const StorageDescriptor &storage) {
+static Expected<std::vector<StorageBridge>> prepareStorageInterfaces(const StorageDescriptor &storage) {
   std::vector<StorageBridge> requests;
   unsigned reads = 0;
   for (auto &op : storage.operations) {
