@@ -431,12 +431,7 @@ bool parseStorageBridge(const json::Value &value, StorageBridge &bridge, json::P
          map.mapOptional("guards", bridge.guards);
 }
 }
-Expected<json::Object>
-circt::ExportCpp::storageBridge(const json::Value &request) {
-  StorageBridge bridge;
-  json::Path::Root path;
-  if (!parseStorageBridge(request, bridge, path))
-    return path.getError();
+Expected<StorageBridge> circt::ExportCpp::prepareStorageBridge(StorageBridge bridge) {
   auto positive = [](int64_t width) {
     return width > 0 && width <= std::numeric_limits<int>::max();
   };
@@ -465,7 +460,7 @@ circt::ExportCpp::storageBridge(const json::Value &request) {
                                "invalid Storage cycle guard");
   if (bridge.kind == "cycle")
     bridge.ports = orderCyclePorts(std::move(bridge.ports));
-  std::string name, source;
+  std::string name;
   if (bridge.kind == "read" || bridge.kind == "batch") {
     if (!positive(bridge.width) ||
         (bridge.kind == "batch" && !positive(bridge.count)))
@@ -475,27 +470,66 @@ circt::ExportCpp::storageBridge(const json::Value &request) {
                ? "StorageReadBridge_" + std::to_string(bridge.storage) + "_" +
                      std::to_string(bridge.op)
                : "StorageReadBatchBridge_" + std::to_string(bridge.storage);
-    source = emitStorageBridge(bridge, name);
   } else if (bridge.kind == "query" && !bridge.results.empty()) {
     name = "StorageFunctionQuery_" + std::to_string(bridge.storage) + "_" +
            std::to_string(bridge.op) + "_fn_" + std::to_string(bridge.function);
-    source = emitStorageBridge(bridge, name);
   } else if (bridge.kind == "cycle" && !bridge.ports.empty() &&
              bridge.ports.front().name == "reset" &&
              bridge.ports.front().width == 1) {
     name = "StorageCycleBridge_" + std::to_string(bridge.storage);
-    source = emitStorageBridge(bridge, name);
   } else
     return createStringError(inconvertibleErrorCode(),
                              "invalid Storage bridge kind or ports");
-  StorageResultPacking packing(
-      std::vector<unsigned>(bridge.results.begin(), bridge.results.end()));
+  bridge.name = name;
+  bridge.packing = StorageResultPacking(std::vector<unsigned>(bridge.results.begin(), bridge.results.end()));
+  auto add = [&](std::string name, unsigned width, bool output = false) {
+    bridge.arguments.push_back({std::move(name), width == 1 ? 1u : 64u, output});
+  };
+  auto inputs = [&](ArrayRef<StoragePort> ports) {
+    for (auto &port : storageExpandedPorts(ports)) add(port.name, port.width);
+  };
+  if (bridge.kind == "read") {
+    bridge.symbol = storageSymbol("read", bridge.storage);
+    add("index", 64); add("epoch", 1);
+    if (bridge.width > 64)
+      for (unsigned i = 0; i < (bridge.width + 63) / 64; ++i) add("word_" + std::to_string(i), 64, true);
+  } else {
+    add("epoch", 1);
+    if (bridge.kind == "batch") {
+      bridge.symbol = storageSymbol("read_batch", bridge.storage);
+      for (unsigned i = 0; i < bridge.count; ++i) {
+        add("index_" + std::to_string(i), 64);
+        for (unsigned j = 0; j < (bridge.width + 63) / 64; ++j)
+          add("value_" + std::to_string(i) + "_word_" + std::to_string(j), 64, true);
+      }
+    } else if (bridge.kind == "query") {
+      bridge.symbol = storageSymbol("query", bridge.storage) + "_" + std::to_string(bridge.op);
+      bridge.ports.clear();
+      for (unsigned i = 0; i < bridge.parameters.size(); ++i)
+        bridge.ports.push_back({"parameter_" + std::to_string(i), unsigned(bridge.parameters[i])});
+      inputs(bridge.ports);
+      for (unsigned i = 0; i < bridge.packing.words; ++i) add("word_" + std::to_string(i), 64, true);
+      add("overflow", 1, true);
+    } else {
+      bridge.symbol = storageSymbol("cycle", bridge.storage);
+      inputs(bridge.ports);
+    }
+  }
+  return bridge;
+}
+Expected<json::Object> circt::ExportCpp::storageBridge(const json::Value &request) {
+  StorageBridge bridge;
+  json::Path::Root path;
+  if (!parseStorageBridge(request, bridge, path)) return path.getError();
+  auto prepared = prepareStorageBridge(std::move(bridge));
+  if (!prepared) return prepared.takeError();
+  auto &packing = prepared->packing;
   json::Array fields;
   for (auto &field : packing.fields)
     fields.push_back(
         json::Object{{"width", field.width}, {"offset", field.offset}});
-  return json::Object{{"name", name},
-                      {"source", source},
+  return json::Object{{"name", prepared->name},
+                      {"source", emitStorageBridge(*prepared, prepared->name)},
                       {"words", packing.words},
                       {"fields", std::move(fields)}};
 }

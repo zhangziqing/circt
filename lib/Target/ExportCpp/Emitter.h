@@ -20,9 +20,20 @@ struct LayoutPlan;
 struct StoragePort {
   std::string name;
   unsigned width;
+  bool output = false;
+};
+struct StorageResultField {
+  unsigned width, offset;
+};
+struct StorageResultPacking {
+  std::vector<StorageResultField> fields;
+  unsigned words = 0;
+  explicit StorageResultPacking(llvm::ArrayRef<unsigned> widths = {});
 };
 struct StorageBridge {
-  std::string kind;
+  std::string kind, name, symbol;
+  StorageResultPacking packing;
+  std::vector<StoragePort> arguments;
   int64_t storage = 0, op = 0, function = 0;
   int64_t width = 0, count = 0;
   bool overflow = false;
@@ -32,15 +43,8 @@ struct StorageBridge {
 };
 
 std::string emitStorageBridge(const StorageBridge &bridge, llvm::StringRef name);
-struct StorageResultField {
-  unsigned width, offset;
-};
-struct StorageResultPacking {
-  std::vector<StorageResultField> fields;
-  unsigned words = 0;
-  explicit StorageResultPacking(llvm::ArrayRef<unsigned> widths);
-};
 std::vector<StoragePort> storageExpandedPorts(llvm::ArrayRef<StoragePort> ports);
+llvm::Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge);
 std::string storageSymbol(llvm::StringRef kind, uint64_t storage);
 std::vector<StoragePort> orderCyclePorts(std::vector<StoragePort> ports);
 std::vector<StoragePort> storageCyclePorts(const StorageDescriptor &storage);
