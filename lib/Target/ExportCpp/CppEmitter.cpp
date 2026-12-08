@@ -807,41 +807,62 @@ std::string constant(unsigned width, StringRef decimal) {
 }
 void readFunctions(raw_ostream &os, const IntentionIR &s,
                    ArrayRef<IntentionBridge> interfaces) {
-  auto found =
-      llvm::find_if(interfaces, [](auto &b) { return b.kind == "read"; });
-  if (found == interfaces.end())
+  std::vector<const IntentionOperation *> reads;
+  for (auto &op : s.operations)
+    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
+      reads.push_back(&op);
+  if (reads.empty())
     return;
-  const auto &read = *found;
+  auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
+  auto access = [&](const IntentionOperation &op, StringRef index) {
+    std::string method = "read";
+    if (op.kind == "ReadFieldOp") {
+      auto field = intentionMember(s.entry, op.path);
+      method = "readField<" + std::to_string(field.offset) + ", " +
+               std::to_string(field.width) + ">";
+    }
+    return current + "." + method + "(" + index.str() + ")";
+  };
+  std::set<std::string> emitted;
+  for (auto &bridge : interfaces) {
+    if (bridge.kind != "read" && bridge.kind != "read_field")
+      continue;
+    if (!emitted.insert(bridge.symbol).second)
+      continue;
+    auto op = *llvm::find_if(
+        reads, [&](auto *op) { return op->id == uint64_t(bridge.op); });
+    if (bridge.width <= 64)
+      os << "extern \"C\" unsigned long long " << bridge.symbol << "("
+         << intentionCppArguments(bridge.arguments) << ") { return "
+         << access(*op, "index") << "; }\n";
+    else {
+      os << "extern \"C\" void " << bridge.symbol << "("
+         << intentionCppArguments(bridge.arguments)
+         << ") {\n  const auto value = " << access(*op, "index") << ";\n";
+      for (unsigned i = 0; i < words(bridge.width); ++i)
+        os << "  *word_" << i << " = value.word(" << i << ");\n";
+      os << "}\n";
+    }
+  }
   const auto &batch =
       *llvm::find_if(interfaces, [](auto &b) { return b.kind == "batch"; });
-  unsigned count = batch.count;
-  auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
-  if (s.entry.width <= 64)
-    os << "extern \"C\" unsigned long long " << read.symbol << "("
-       << intentionCppArguments(read.arguments) << ") { return " << current
-       << ".read(index); }\n";
-  else {
-    os << "extern \"C\" void " << read.symbol << "("
-       << intentionCppArguments(read.arguments)
-       << ") {\n  const auto value = " << current << ".read(index);\n";
-    for (unsigned i = 0; i < words(s.entry.width); ++i)
-      os << "  *word_" << i << " = value.word(" << i << ");\n";
-    os << "}\n";
-  }
   os << "extern \"C\" void " << batch.symbol << "("
      << intentionCppArguments(batch.arguments) << ") {\n";
-  for (unsigned i = 0; i < count; ++i) {
-    os << "  const auto value_" << i << " = " << current << ".read(index_" << i
-       << ");\n";
-    for (unsigned j = 0; j < words(s.entry.width); ++j) {
+  for (auto item : llvm::enumerate(reads)) {
+    auto i = item.index();
+    auto width = batch.results[i];
+    os << "  const auto value_" << i << " = "
+       << access(*item.value(), "index_" + std::to_string(i)) << ";\n";
+    for (unsigned j = 0; j < words(width); ++j) {
       os << "  *value_" << i << "_word_" << j << " = value_" << i;
-      if (s.entry.width > 64)
+      if (width > 64)
         os << ".word(" << j << ")";
       os << ";\n";
     }
   }
   os << "}\n";
 }
+
 void cycleFunction(raw_ostream &os, const IntentionIR &s,
                    const IntentionBridge &bridge) {
   const auto &ports = bridge.ports;
@@ -858,18 +879,27 @@ void cycleFunction(raw_ostream &os, const IntentionIR &s,
       os << "  next.write<" << field.offset << ", " << field.width << ">(guard_"
          << index << " != 0, index_" << index << ", value_" << index << ");\n";
       ++index;
-    } else if (op.kind == "UpdateOp" || op.kind == "CamWriteOp") {
+    } else if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
+               op.kind == "CamWriteOp") {
       auto suffix = std::to_string(op.id);
       os << "  next.";
       if (op.kind == "UpdateOp")
         os << "update(current, ";
+      else if (op.kind == "UpdateFieldOp")
+        os << "updateField<" << field.offset << ", " << field.width
+           << ">(current, ";
       else
         os << "camWrite<" << field.offset << ", " << field.width
            << ">(current, ";
       os << "function_guard_" << suffix << " != 0, ";
       if (op.kind == "CamWriteOp")
         os << "function_value_" << suffix << ", ";
-      os << "intention_function_" << op.function << "_columns{}";
+      if (op.kind == "UpdateFieldOp")
+        os << llvm::find_if(s.functions, [&](const auto &function) {
+                return function.id == op.function;
+              })->module;
+      else
+        os << "intention_function_" << op.function << "_columns{}";
       for (unsigned i = 0; i < op.parameters.size(); ++i)
         os << ", function_parameter_" << suffix << "_" << i;
       os << ");\n";
@@ -913,7 +943,8 @@ std::string circt::ExportCpp::intentionExecutionCpp(
        << ";\n";
     readFunctions(os, s, bridges);
     for (auto &op : s.operations)
-      if (op.kind == "ForeachOp" || op.kind == "CamQueryOp")
+      if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
+          op.kind == "CamQueryOp")
         os << intentionQueryCpp(s, op, *llvm::find_if(bridges, [&](auto &b) {
                                   return b.kind == "query" &&
                                          b.op == int64_t(op.id);
@@ -962,7 +993,16 @@ std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
   auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
   auto callback =
       "intention_function_" + std::to_string(op.function) + "_columns{}";
-  if (op.kind == "ForeachOp")
+  if (op.kind == "ForeachFieldOp") {
+    auto field = intentionMember(s.entry, op.path);
+    auto &function = *llvm::find_if(s.functions, [&](const auto &function) {
+      return function.id == op.function;
+    });
+    os << "  " << current << ".foreachFieldInto<" << field.offset << ", "
+       << field.width << ">(" << function.module
+       << ", [&](std::size_t, const auto &value) { append(value); }" << values
+       << ");\n";
+  } else if (op.kind == "ForeachOp")
     os << "  " << current << ".foreachInto(" << callback
        << ", [&](std::size_t, const auto &value) { append(value); }" << values
        << ");\n";
