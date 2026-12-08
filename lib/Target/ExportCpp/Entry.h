@@ -5,6 +5,7 @@
 #include "circt/Dialect/FIRRTL/FIRRTLTypes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/SmallVector.h"
+#include <optional>
 #include <string>
 
 namespace circt::ExportCpp {
@@ -25,6 +26,7 @@ struct EntrySchema {
   llvm::SmallVector<EntryField> fields;
   unsigned width = 0;
 
+  std::optional<EntryField> member(llvm::StringRef path) const;
   static mlir::FailureOr<EntrySchema> get(mlir::Type type);
   llvm::SmallVector<EntrySlice> slices(unsigned offset, unsigned width) const;
 };

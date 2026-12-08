@@ -9,19 +9,29 @@
 
 #include "Emitter.h"
 #include "Entry.h"
+#include "StorageAnalysis.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
+#include "circt/Target/ExportCpp.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/Passes.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/raw_ostream.h"
+#include <optional>
+#include <set>
 #include <string>
 
 using namespace circt;
+using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
 
@@ -609,4 +619,650 @@ LogicalResult ExportCpp::emitFunction(hw::HWModuleOp module,
                                       llvm::raw_ostream &os,
                                       const ExportCpp::EntrySchema *entry) {
   return FunctionEmitter(module, os, entry, requiresBits(module)).run();
+}
+
+namespace {
+std::string member(StringRef name) {
+  std::string result = "f_";
+  for (unsigned char c : name)
+    if (llvm::isAlnum(c) && c != 'Z')
+      result += c;
+    else
+      result += "Z" + llvm::utohexstr(c);
+  return result;
+}
+std::string valueType(firrtl::FIRRTLBaseType type, llvm::raw_ostream &os,
+                      unsigned &next) {
+  if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
+    llvm::SmallVector<std::pair<std::string, std::string>> members;
+    for (auto field : bundle.getElements())
+      members.push_back(
+          {valueType(field.type, os, next), member(field.name.getValue())});
+    auto name = "Record" + std::to_string(next++);
+    os << "  struct " << name << " {\n";
+    for (auto &field : members)
+      os << "    " << field.first << " " << field.second << "{};\n";
+    os << "  };\n";
+    return name;
+  }
+  if (auto vector = dyn_cast<firrtl::FVectorType>(type))
+    return "std::array<" + valueType(vector.getElementType(), os, next) + ", " +
+           std::to_string(vector.getNumElements()) + ">";
+  return "intention::Bits<" + std::to_string(type.getBitWidthOrSentinel()) +
+         (isa<firrtl::SIntType>(type) ? ", true>" : ">");
+}
+std::string valuePath(const ExportCpp::EntrySchema &entry,
+                      const ExportCpp::EntryField &field) {
+  std::string path = "value";
+  auto type = entry.type;
+  for (unsigned index : field.indices) {
+    if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
+      auto selected = bundle.getElement(index);
+      path += "." + member(selected.name.getValue());
+      type = selected.type;
+    } else {
+      path += "[" + std::to_string(index) + "]";
+      type = cast<firrtl::FVectorType>(type).getElementType();
+    }
+  }
+  return path;
+}
+} // namespace
+
+LogicalResult ExportCpp::emitStorage(const EntrySchema &entry, StringRef name,
+                                     const LayoutPlan &layout,
+                                     llvm::raw_ostream &os) {
+  const auto &groups = layout.groups;
+  os << "#pragma once\n";
+  emitBitsRuntime(os);
+  os << "#include <bitset>\n#include <utility>\n\nstruct layout_" << name
+     << " {\n";
+  os << "  using FieldWidths = std::integer_sequence<unsigned";
+  for (auto &field : entry.fields)
+    os << ", " << field.width;
+  os << ">;\n  static constexpr unsigned field_count = " << entry.fields.size()
+     << ";\n";
+  auto array = [&](StringRef name, auto get) {
+    os << "  inline static constexpr unsigned " << name << "[field_count]{";
+    for (auto f : llvm::enumerate(entry.fields)) {
+      if (f.index())
+        os << ", ";
+      os << get(f.index());
+    }
+    os << "};\n";
+  };
+  array("widths", [&](unsigned i) { return entry.fields[i].width; });
+  array("offsets", [&](unsigned i) { return entry.fields[i].offset; });
+  for (auto group : llvm::enumerate(groups)) {
+    os << "  // group " << group.index() << ":";
+    for (unsigned field : group.value().fields)
+      os << " " << entry.fields[field].path;
+    os << "; cost=" << group.value().cost << "\n";
+  }
+  array("groups", [&](unsigned i) { return layout.groupOf[i]; });
+  array("shifts", [&](unsigned i) { return layout.shifts[i]; });
+  unsigned width = entry.width, next = 0;
+  os << "  static constexpr unsigned width = " << width << ";\n";
+  auto entryType = valueType(entry.type, os, next);
+  os << "  using Entry = " << entryType << ";\n";
+  llvm::SmallVector<std::string> paths;
+  for (const auto &field : entry.fields)
+    paths.push_back(valuePath(entry, field));
+  os << "  static Entry unpack(const intention::Bits<width> &bits) {\n    "
+        "Entry value{};\n";
+  for (auto f : llvm::enumerate(entry.fields))
+    os << "    " << paths[f.index()] << " = bits.template slice<"
+       << f.value().offset + f.value().width - 1 << ", " << f.value().offset
+       << ">()" << (isa<firrtl::SIntType>(f.value().type) ? ".as_sint()" : "")
+       << ";\n";
+  os << "    return value;\n  }\n  static intention::Bits<width> pack(const "
+        "Entry &value) {\n    intention::Bits<width> bits;\n";
+  for (auto f : llvm::enumerate(entry.fields))
+    os << "    bits = bits | intention::Bits<width>{" << paths[f.index()]
+       << ".as_uint()}.shift_left(intention::Bits<64>{" << f.value().offset
+       << "});\n";
+  os << "    return bits;\n  }\n";
+  llvm::SmallVector<unsigned> groupWidths;
+  for (const auto &group : groups)
+    groupWidths.push_back(group.width);
+  os << "  inline static constexpr unsigned group_widths[" << groups.size()
+     << "]{";
+  llvm::interleaveComma(groupWidths, os);
+  os << "};\n  template<std::size_t Entries> struct State {\n";
+  for (auto group : llvm::enumerate(groupWidths)) {
+    auto bits = group.value();
+    if (bits == 1)
+      os << "    std::bitset<Entries>";
+    else if (bits <= 64)
+      os << "    std::array<std::uint"
+         << (bits <= 8    ? 8
+             : bits <= 16 ? 16
+             : bits <= 32 ? 32
+                          : 64)
+         << "_t, Entries>";
+    else
+      os << "    std::array<intention::Bits<" << bits << ">, Entries>";
+    os << " group_" << group.index() << "{};\n";
+  }
+  os << "    template<std::size_t Group, class Self>\n"
+        "    static auto &getGroup(Self &self) {\n      static_assert(Group < "
+     << groups.size() << ", \"invalid physical group\");\n";
+  for (unsigned g = 0; g < groups.size(); ++g)
+    os << "      " << (g ? "else " : "") << "if constexpr (Group == " << g
+       << ") return self.group_" << g << ";\n";
+  os << R"cpp(    }
+    template<std::size_t Group> auto &group() { return getGroup<Group>(*this); }
+    template<std::size_t Group> const auto &group() const { return getGroup<Group>(*this); }
+    template<std::size_t Field> const auto &column() const {
+      static_assert(Field < field_count, "invalid logical field");
+      return group<groups[Field]>();
+    }
+    template<std::size_t Field> auto field(std::size_t index) const {
+      static_assert(Field < field_count, "invalid logical field");
+      using Result = std::conditional_t<(widths[Field] <= 64), std::uint64_t, intention::Bits<widths[Field]>>;
+      if (index >= Entries) return Result{};
+      auto bits = intention::Bits<group_widths[groups[Field]]>{group<groups[Field]>()[index]}
+        .template slice<shifts[Field] + widths[Field] - 1, shifts[Field]>();
+      if constexpr (widths[Field] <= 64) return bits.to_uint64();
+      else return bits;
+    }
+    template<std::size_t Field, class Value> void set(std::size_t index, Value value) {
+      static_assert(Field < field_count, "invalid logical field");
+      if (index >= Entries) return;
+      using GroupBits = intention::Bits<group_widths[groups[Field]]>;
+      const auto selected = GroupBits{~intention::Bits<widths[Field]>{0}}.shift_left(intention::Bits<64>{shifts[Field]});
+      const auto incoming = GroupBits{intention::Bits<widths[Field]>{value}}.shift_left(intention::Bits<64>{shifts[Field]});
+      const auto bits = (GroupBits{group<groups[Field]>()[index]} & ~selected) | incoming;
+      if constexpr (group_widths[groups[Field]] <= 64) group<groups[Field]>()[index] = bits.to_uint64();
+      else group<groups[Field]>()[index] = bits;
+    }
+  };
+)cpp";
+  os << "};\n";
+  return success();
+}
+
+namespace {
+unsigned words(unsigned width) { return (width + 63) / 64; }
+std::string constant(unsigned width, StringRef decimal) {
+  APInt bits;
+  const bool invalid = decimal.getAsInteger(10, bits);
+  assert(!invalid && "validated reset constant");
+  (void)invalid;
+  bits = bits.zextOrTrunc(width);
+  auto word = [&](unsigned i) {
+    return "UINT64_C(" +
+           std::to_string(bits.extractBitsAsZExtValue(
+               std::min(64u, width - i * 64), i * 64)) +
+           ")";
+  };
+  if (width <= 64)
+    return word(0);
+  std::string result = "intention::Bits<" + std::to_string(width) +
+                       ">::from_words(std::array<std::uint64_t, " +
+                       std::to_string(words(width)) + ">{{";
+  for (unsigned i = 0; i < words(width); ++i)
+    result += (i ? ", " : "") + word(i);
+  return result + "}})";
+}
+void readFunctions(raw_ostream &os, const StorageIR &s,
+                   ArrayRef<StorageBridge> interfaces) {
+  auto found =
+      llvm::find_if(interfaces, [](auto &b) { return b.kind == "read"; });
+  if (found == interfaces.end())
+    return;
+  const auto &read = *found;
+  const auto &batch =
+      *llvm::find_if(interfaces, [](auto &b) { return b.kind == "batch"; });
+  unsigned count = batch.count;
+  auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
+  if (s.entry.width <= 64)
+    os << "extern \"C\" unsigned long long " << read.symbol << "("
+       << storageCppArguments(read.arguments) << ") { return " << current
+       << ".read(index); }\n";
+  else {
+    os << "extern \"C\" void " << read.symbol << "("
+       << storageCppArguments(read.arguments)
+       << ") {\n  const auto value = " << current << ".read(index);\n";
+    for (unsigned i = 0; i < words(s.entry.width); ++i)
+      os << "  *word_" << i << " = value.word(" << i << ");\n";
+    os << "}\n";
+  }
+  os << "extern \"C\" void " << batch.symbol << "("
+     << storageCppArguments(batch.arguments) << ") {\n";
+  for (unsigned i = 0; i < count; ++i) {
+    os << "  const auto value_" << i << " = " << current << ".read(index_" << i
+       << ");\n";
+    for (unsigned j = 0; j < words(s.entry.width); ++j) {
+      os << "  *value_" << i << "_word_" << j << " = value_" << i;
+      if (s.entry.width > 64)
+        os << ".word(" << j << ")";
+      os << ";\n";
+    }
+  }
+  os << "}\n";
+}
+void cycleFunction(raw_ostream &os, const StorageIR &s,
+                   const StorageBridge &bridge) {
+  const auto &ports = bridge.ports;
+  os << "extern \"C\" void " << bridge.symbol << "("
+     << storageCppArguments(bridge.arguments) << ") {\n"
+     << storageCppAliases(ports, bridge.arguments) << "  auto &next = storage_"
+     << s.id << "[epoch == 0];\n"
+     << "  const auto &current = storage_" << s.id
+     << "[epoch != 0];\n  next = current;\n";
+  unsigned index = 0;
+  for (auto &op : s.operations) {
+    auto field = storageMember(s.entry, op.path);
+    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
+      os << "  next.write<" << field.offset << ", " << field.width << ">(guard_"
+         << index << " != 0, index_" << index << ", value_" << index << ");\n";
+      ++index;
+    } else if (op.kind == "UpdateOp" || op.kind == "CamWriteOp") {
+      auto suffix = std::to_string(op.id);
+      os << "  next.";
+      if (op.kind == "UpdateOp")
+        os << "update(current, ";
+      else
+        os << "camWrite<" << field.offset << ", " << field.width
+           << ">(current, ";
+      os << "function_guard_" << suffix << " != 0, ";
+      if (op.kind == "CamWriteOp")
+        os << "function_value_" << suffix << ", ";
+      os << "intention_function_" << op.function << "_columns{}";
+      for (unsigned i = 0; i < op.parameters.size(); ++i)
+        os << ", function_parameter_" << suffix << "_" << i;
+      os << ");\n";
+    }
+  }
+  if (s.resets.empty())
+    os << "  (void)reset;\n";
+  else {
+    os << "  if (reset != 0) {\n";
+    for (auto &r : s.resets)
+      os << "    next.write<" << r.field.offset << ", " << r.field.width
+         << ">(true, " << r.index << ", " << constant(r.field.width, r.value)
+         << ");\n";
+    os << "  }\n";
+  }
+  os << "}\n";
+}
+} // namespace
+std::string circt::ExportCpp::storageExecutionCpp(
+    ArrayRef<StorageIR> models,
+    ArrayRef<std::vector<StorageBridge>> interfaces) {
+  std::string result;
+  raw_string_ostream os(result);
+  os << "// Generated by CIRCT from captured Storage semantics. Do not edit.\n"
+     << "// Callbacks read committed state; ordered writes precede "
+        "clock-sampled reset.\n"
+     << "#include \"storage.hpp\"\n#include \"svdpi.h\"\n";
+  bool functions = false;
+  for (auto &s : models) {
+    os << "#include \"storage_layout_" << s.id << ".hpp\"\n";
+    functions |= !s.functions.empty();
+  }
+  if (functions)
+    os << "#include \"storage_functions.hpp\"\n";
+  for (auto item : llvm::enumerate(models)) {
+    const auto &s = item.value();
+    const auto &bridges = interfaces[item.index()];
+    os << "using Model_" << s.id << " = intention::StorageModelWithLayout<"
+       << s.entries << ", layout_Storage_" << s.id << ">;\n"
+       << "static std::array<Model_" << s.id << ", 2> storage_" << s.id
+       << ";\n";
+    readFunctions(os, s, bridges);
+    for (auto &op : s.operations)
+      if (op.kind == "ForeachOp" || op.kind == "CamQueryOp")
+        os << storageQueryCpp(s, op, *llvm::find_if(bridges, [&](auto &b) {
+                                return b.kind == "query" &&
+                                       b.op == int64_t(op.id);
+                              }));
+    cycleFunction(os, s, bridges.back());
+  }
+  return result;
+}
+
+std::string circt::ExportCpp::storageQueryCpp(const StorageIR &s,
+                                              const StorageOperation &op,
+                                              const StorageBridge &bridge) {
+  const auto &widths = bridge.results;
+  const auto &packing = bridge.packing;
+  const auto &parameters = bridge.ports;
+  std::string values;
+  for (auto &parameter : parameters)
+    values += ", " + parameter.name;
+  std::string result;
+  raw_string_ostream os(result);
+  os << "extern \"C\" void " << bridge.symbol << "("
+     << storageCppArguments(bridge.arguments) << ") {\n"
+     << storageCppAliases(parameters, bridge.arguments)
+     << "  *overflow = 0;\n  unsigned long long *outputs[]{";
+  for (unsigned i = 0; i < packing.words; ++i)
+    os << (i ? ", " : "") << "word_" << i;
+  os << "};\n  for (auto *word : outputs) *word = 0;\n"
+     << "  [[maybe_unused]] const unsigned offsets[]{";
+  for (auto item : llvm::enumerate(packing.fields))
+    os << (item.index() ? ", " : "") << item.value().offset;
+  os << "};\n  [[maybe_unused]] const unsigned widths[]{";
+  for (auto item : llvm::enumerate(widths))
+    os << (item.index() ? ", " : "") << item.value();
+  os << R"cpp(};
+  [[maybe_unused]] std::size_t rank = 0;
+  [[maybe_unused]] const auto append = [&](const auto &value) {
+    const auto offset = offsets[rank];
+    const auto width = widths[rank++];
+    if constexpr (std::is_integral_v<std::decay_t<decltype(value)>>)
+      *outputs[offset / 64] |= (std::uint64_t(value) & intention::mask(width)) << (offset % 64);
+    else
+      for (unsigned i = 0; i < (width + 63) / 64; ++i)
+        *outputs[offset / 64 + i] |= value.word(i);
+  };
+)cpp";
+  auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
+  auto callback =
+      "intention_function_" + std::to_string(op.function) + "_columns{}";
+  if (op.kind == "ForeachOp")
+    os << "  " << current << ".foreachInto(" << callback
+       << ", [&](std::size_t, const auto &value) { append(value); }" << values
+       << ");\n";
+  else if (op.query == "AnyMatch")
+    os << "  append(" << current << ".camAny(" << callback << values << "));\n";
+  else if (op.query == "HitVector") {
+    os << "  const auto mask = " << current << ".camHitMask(" << callback
+       << values << ");\n";
+    for (unsigned i = 0; i < packing.words; ++i)
+      os << "  *word_" << i << " = Model_" << s.id << "::maskWord<" << i
+         << ">(mask);\n";
+  } else if (op.query == "HitIndices")
+    os << "  " << current << ".camHitIdxInto(" << callback
+       << ", [&](std::size_t, std::uint64_t value) { append(value); }" << values
+       << ");\n";
+  else
+    os << "  *overflow = " << current << ".camReadInto<" << op.maxHits << ">("
+       << callback
+       << ", [&](std::size_t, const auto &value, bool hit) { append(value); "
+          "append(hit); }"
+       << values << ");\n";
+  os << "}\n";
+  return result;
+}
+
+namespace {
+using Group = llvm::SmallVector<unsigned>;
+}
+LayoutPlan ExportCpp::planStorageLayout(const StorageAnalysis &analysis) {
+  llvm::SmallVector<Group> groups;
+  for (unsigned i = 0; i < analysis.entry.fields.size(); ++i)
+    groups.push_back({i});
+  for (;;) {
+    int64_t gain = 0;
+    unsigned selected = 0;
+    for (unsigned i = 0; i + 1 < groups.size(); ++i) {
+      Group merged = groups[i];
+      merged.append(groups[i + 1]);
+      unsigned width = 0;
+      bool eligible = true;
+      for (unsigned f : merged) {
+        const auto &field = analysis.entry.fields[f];
+        width += field.width;
+        const auto &access = analysis.accesses[f];
+        eligible &= field.width != 1 && !access.uncertain &&
+                    (!access.reads.empty() || !access.writes.empty());
+      }
+      if (!eligible || width > 128)
+        continue;
+      auto improvement = storageCost(groups[i], analysis) +
+                         storageCost(groups[i + 1], analysis) -
+                         storageCost(merged, analysis);
+      if (improvement > gain) {
+        gain = improvement;
+        selected = i;
+      }
+    }
+    if (!gain)
+      break;
+    groups[selected].append(groups[selected + 1]);
+    groups.erase(groups.begin() + selected + 1);
+  }
+  LayoutPlan plan;
+  plan.groupOf.resize(analysis.entry.fields.size());
+  plan.shifts.resize(analysis.entry.fields.size());
+  for (auto group : llvm::enumerate(groups)) {
+    unsigned width = 0;
+    for (unsigned field : group.value()) {
+      plan.groupOf[field] = group.index();
+      plan.shifts[field] = width;
+      width += analysis.entry.fields[field].width;
+    }
+    plan.groups.push_back(
+        {group.value(), width, storageCost(group.value(), analysis)});
+  }
+  return plan;
+}
+
+namespace {
+// Only complete, representable conjunctive factors may be discharged. In
+// particular, an Entry bit inside a mixed OR is not a necessary condition.
+class PredicateEmitter : public PredicateAnalysis {
+public:
+  PredicateEmitter(Value entry, const EntrySchema &schema)
+      : PredicateAnalysis(entry, schema), schema(schema) {}
+  std::string expression(Value value) {
+    if (auto bit = entryBit(value); bit && eligibleBits.count(*bit)) {
+      for (auto field : llvm::enumerate(schema.fields))
+        if (field.value().offset == *bit)
+          return "current.template column<" + std::to_string(field.index()) +
+                 ">()";
+      llvm_unreachable("eligible bit must identify a one-bit column");
+    }
+    auto *op = value.getDefiningOp();
+    if (op && op->getName().getStringRef() == "hw.constant")
+      return op->getAttrOfType<IntegerAttr>("value").getValue().isZero()
+                 ? "Mask{}"
+                 : "all";
+    if (!dependsOnEntry(value)) {
+      auto it = llvm::find(queries, value);
+      unsigned index = std::distance(queries.begin(), it);
+      if (it == queries.end())
+        queries.push_back(value);
+      return "query" + std::to_string(index);
+    }
+    llvm::SmallVector<std::string> operands;
+    for (Value operand : op->getOperands())
+      operands.push_back(expression(operand));
+    auto name = op->getName().getStringRef();
+    if (name == "comb.mux")
+      return "((" + operands[0] + " & " + operands[1] + ") | (~" + operands[0] +
+             " & " + operands[2] + "))";
+    std::string result = "(";
+    for (unsigned i = 0; i < operands.size(); ++i) {
+      if (i)
+        result += name == "comb.and"  ? " & "
+                  : name == "comb.or" ? " | "
+                                      : " ^ ";
+      result += operands[i];
+    }
+    return result + ")";
+  }
+  llvm::SmallVector<Value> queries;
+
+private:
+  const EntrySchema &schema;
+};
+
+LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
+                         ArrayRef<Value> assumptions, llvm::raw_ostream &os,
+                         const EntrySchema *entry = nullptr) {
+  IRMapping mapping;
+  OwningOpRef<ModuleOp> copy(cast<ModuleOp>(original->clone(mapping)));
+  auto module = *copy->getOps<hw::HWModuleOp>().begin();
+  auto &body = module.getBody().front();
+  body.getTerminator()->setOperand(0, mapping.lookup(result));
+  auto name = (module.getName() + suffix).str();
+  module->setAttr(SymbolTable::getSymbolAttrName(),
+                  StringAttr::get(module.getContext(), name));
+  if (!assumptions.empty()) {
+    OpBuilder builder(&body, body.begin());
+    auto truth =
+        builder.create<hw::ConstantOp>(module.getLoc(), llvm::APInt(1, 1));
+    for (Value factor : assumptions)
+      mapping.lookup(factor).replaceAllUsesWith(truth);
+  }
+  PassManager pm(module.getContext());
+  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCSEPass());
+  if (failed(pm.run(*copy)))
+    return failure();
+  if (failed(emitFunction(*copy, os)))
+    return failure();
+  return entry ? emitFunction(*copy, os, entry) : success();
+}
+} // namespace
+
+LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
+                                            llvm::raw_ostream &os,
+                                            bool disableFilter) {
+  auto entry = getCppEntry(module);
+  if (failed(entry))
+    return failure();
+  if (entry->fields.empty())
+    return module.emitError(
+        "C++ predicate contract requires a typed Entry input");
+  // Validate the complete function, including logic removed by factorization.
+  std::string original;
+  llvm::raw_string_ostream originalOS(original);
+  if (failed(emitFunction(module, originalOS)))
+    return failure();
+  if (failed(emitFunction(module, originalOS, &*entry)))
+    return failure();
+  auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
+  auto &body = hwModule.getBody().front();
+  if (body.getNumArguments() == 0)
+    return hwModule.emitError("C++ predicate requires a typed Entry input");
+  auto result = body.getTerminator()->getOperand(0);
+  if (!result.getType().isInteger(1))
+    return hwModule.emitError("predicate result must be one bit");
+  if (entry->width !=
+      cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+    return hwModule.emitError(
+        "predicate Entry type does not match its packed port");
+  std::string generated = originalOS.str();
+  llvm::raw_string_ostream generatedOS(generated);
+  PredicateEmitter analysis(body.getArgument(0), *entry);
+  // Avoid reserved C++ identifiers when helper suffixes follow an underscore.
+  if (!disableFilter && !hwModule.getName().endswith("_"))
+    analysis.collect(result);
+  auto symbol = hwModule.getName();
+  if (!analysis.factors.empty()) {
+    std::string filter = "all";
+    for (Value factor : analysis.factors)
+      filter += " & " + analysis.expression(factor);
+    if (failed(emitScalar(module, result, "_residual", analysis.factors,
+                          generatedOS, &*entry)))
+      return failure();
+    for (auto query : llvm::enumerate(analysis.queries))
+      if (failed(emitScalar(module, query.value(),
+                            "_query" + std::to_string(query.index()), {},
+                            generatedOS)))
+        return failure();
+    generatedOS << "\nstruct candidates_" << symbol
+                << " {\n  template<class Columns>\n  typename Columns::Mask "
+                   "operator()([[maybe_unused]] const Columns &current";
+    for (unsigned i = 1; i < body.getNumArguments(); ++i) {
+      unsigned width =
+          cast<IntegerType>(body.getArgument(i).getType()).getWidth();
+      generatedOS << ", [[maybe_unused]] ";
+      if (width <= 64)
+        generatedOS << "std::uint64_t";
+      else
+        generatedOS << "intention::Bits<" << width << ">";
+      generatedOS << " input" << i;
+    }
+    generatedOS << ") const {\n    using Mask = typename Columns::Mask;\n"
+                   "    [[maybe_unused]] const auto all = ~Mask{};\n";
+    for (unsigned i = 0; i < analysis.queries.size(); ++i) {
+      generatedOS << "    const Mask query" << i << " = " << symbol << "_query"
+                  << i << "(";
+      if (entry->width <= 64)
+        generatedOS << "0";
+      else
+        generatedOS << "intention::Bits<" << entry->width << ">{0}";
+      for (unsigned j = 1; j < body.getNumArguments(); ++j)
+        generatedOS << ", input" << j;
+      generatedOS << ") != 0 ? all : Mask{};\n";
+    }
+    generatedOS << "    return " << filter << ";\n  }\n};\n";
+    generatedOS
+        << "\nstruct predicate_" << symbol << " : columns_" << symbol
+        << "_residual {\n  template<class Columns, class... Inputs>\n"
+           "  typename Columns::Mask candidates(const Columns &current, "
+           "Inputs... inputs) const {\n    return candidates_"
+        << symbol << "{}(current, inputs...);\n  }\n};\n";
+  } else {
+    generatedOS << "\nusing predicate_" << symbol << " = columns_" << symbol
+                << ";\n";
+  }
+  os << generatedOS.str();
+  return success();
+}
+
+std::string circt::ExportCpp::storageCppArguments(ArrayRef<StoragePort> ports) {
+  std::string result;
+  for (auto &port : ports) {
+    if (!result.empty())
+      result += ", ";
+    result += std::string(port.width == 1 ? "svBit " : "unsigned long long ") +
+              (port.output ? "*" : "") + port.name;
+  }
+  return result;
+}
+std::string
+circt::ExportCpp::storageCppAliases(ArrayRef<StoragePort> ports,
+                                    ArrayRef<StoragePort> arguments) {
+  std::string result;
+  for (auto &port : ports)
+    if (port.width > 64) {
+      std::vector<std::string> names;
+      for (auto &argument : arguments)
+        if (argument.source == port.name)
+          names.push_back(argument.name);
+      result += "  const auto " + port.name + " = intention::Bits<" +
+                std::to_string(port.width) +
+                ">::from_words(std::array<std::uint64_t, " +
+                std::to_string(names.size()) + ">{{" + llvm::join(names, ", ") +
+                "}});\n";
+    }
+  return result;
+}
+
+void ExportCpp::emitBitsRuntime(llvm::raw_ostream &os) {
+  static constexpr const char runtime[] =
+#include "Runtime.inc"
+      ;
+  os << runtime << "\n";
+}
+
+void circt::ExportCpp::emitStorageRuntime(llvm::raw_ostream &os) {
+  emitBitsRuntime(os);
+  static constexpr const char runtime[] =
+#include "StorageRuntime.inc"
+      ;
+  os << runtime;
+}
+std::string circt::ExportCpp::storageFunctionBindings(
+    const std::map<uint64_t, const StorageFunction *> &functions,
+    const std::set<uint64_t> &predicates) {
+  std::string header =
+      "// Generated Storage callables. Do not edit.\n#pragma once\n";
+  for (auto &item : functions) {
+    const auto &f = *item.second;
+    header += "#include \"storage_functions/function_" + std::to_string(f.id) +
+              ".hpp\"\n";
+    header +=
+        "using intention_function_" + std::to_string(f.id) +
+        "_columns = " + (predicates.count(f.id) ? "predicate_" : "columns_") +
+        f.module + ";\n";
+  }
+  return header;
 }

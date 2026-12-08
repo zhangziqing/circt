@@ -162,3 +162,48 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
     use->set(unpack);
   return success();
 }
+
+std::optional<EntryField> EntrySchema::member(llvm::StringRef path) const {
+  EntryField result{"", type, 0, width, {}};
+  while (!path.empty()) {
+    if (auto bundle = dyn_cast<firrtl::BundleType>(result.type)) {
+      unsigned offset = 0;
+      bool found = false;
+      for (unsigned i = bundle.getNumElements(); i-- > 0;) {
+        auto field = bundle.getElement(i);
+        auto prefix = ("." + field.name.getValue()).str();
+        if (path.starts_with(prefix) &&
+            (path.size() == prefix.size() || path[prefix.size()] == '.' ||
+             path[prefix.size()] == '[')) {
+          path = path.drop_front(prefix.size());
+          result.path += prefix;
+          result.offset += offset;
+          result.type = field.type;
+          result.indices.push_back(i);
+          found = true;
+          break;
+        }
+        offset += *firrtl::getBitWidth(field.type);
+      }
+      if (!found)
+        return std::nullopt;
+    } else if (auto vector = dyn_cast<firrtl::FVectorType>(result.type)) {
+      if (!path.consume_front("["))
+        return std::nullopt;
+      auto close = path.find(']');
+      unsigned index = 0;
+      if (close == llvm::StringRef::npos ||
+          path.take_front(close).getAsInteger(10, index) ||
+          index >= vector.getNumElements())
+        return std::nullopt;
+      path = path.drop_front(close + 1);
+      result.path += "[" + std::to_string(index) + "]";
+      result.type = vector.getElementType();
+      result.offset += index * *firrtl::getBitWidth(result.type);
+      result.indices.push_back(index);
+    } else
+      return std::nullopt;
+  }
+  result.width = *firrtl::getBitWidth(result.type);
+  return result;
+}

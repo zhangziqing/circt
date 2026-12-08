@@ -202,6 +202,12 @@ static cl::opt<bool>
     cppPredicate("cpp-predicate",
                  cl::desc("Generate a C++ predicate contract from Entry IR"),
                  cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool> cppStorage(
+    "cpp-storage", cl::desc("Compile captured Storage descriptors from JSON"),
+    cl::init(false), cl::cat(mainCategory));
+static cl::opt<bool> cppStorageABI(
+    "cpp-storage-abi", cl::desc("Generate a Storage simulation bridge from JSON"),
+    cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool> cppStorageLayout(
     "cpp-storage-layout",
     cl::desc("Generate one shared layout from Storage context IR"),
@@ -318,11 +324,116 @@ struct EmitSplitHGLDDPass
   }
 };
 
+static LogicalResult configureLowering(PassManager &pm, TimingScope &ts) {
+  pm.enableVerifier(verifyPasses);
+  pm.enableTiming(ts);
+  if (verbosePassExecutions)
+    pm.addInstrumentation(
+        std::make_unique<
+            VerbosePassInstrumentation<firrtl::CircuitOp, mlir::ModuleOp>>(
+            "firtool"));
+  return applyPassManagerCLOptions(pm);
+}
+
+static LogicalResult populateFIRRTLCore(PassManager &pm,
+                                        firtool::FirtoolOptions &firtoolOptions,
+                                        StringRef inputPath, bool toHW) {
+  if (!highFIRRTLPassPlugin.empty())
+    if (failed(parsePassPipeline(StringRef(highFIRRTLPassPlugin), pm)))
+      return failure();
+
+  if (failed(
+          firtool::populateCHIRRTLToLowFIRRTL(pm, firtoolOptions, inputPath)))
+    return failure();
+
+  if (!lowFIRRTLPassPlugin.empty())
+    if (failed(parsePassPipeline(StringRef(lowFIRRTLPassPlugin), pm)))
+      return failure();
+
+  // Lower if we are going to verilog or if lowering was specifically requested.
+  if (toHW) {
+    if (failed(firtool::populateLowFIRRTLToHW(pm, firtoolOptions)))
+      return failure();
+    if (!hwPassPlugin.empty())
+      if (failed(parsePassPipeline(StringRef(hwPassPlugin), pm)))
+        return failure();
+  }
+  return success();
+}
+
+/// Compile descriptor-owned circuits with the normal FIRRTL lowering pipeline.
+static OwningOpRef<ModuleOp>
+importStorageCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
+  llvm::SourceMgr source;
+  source.AddNewSourceBuffer(
+      MemoryBuffer::getMemBufferCopy(input, "storage.fir"), SMLoc());
+  auto timer = ts.nest("Storage circuit");
+  firrtl::FIRParserOptions parser;
+  parser.infoLocatorHandling = infoLocHandling;
+  parser.scalarizePublicModules = scalarizePublicModules;
+  parser.scalarizeExtModules = scalarizeExtModules;
+  return importFIRFile(source, &context, timer, parser);
+}
+static Expected<std::string>
+compileStorageCircuit(ModuleOp module, firtool::FirtoolOptions &options,
+                      TimingScope &ts, ExportCpp::StorageCompileKind kind) {
+  auto &context = *module.getContext();
+  std::string result;
+  raw_string_ostream os(result);
+  if (failed(ExportCpp::prepareCppEntry(module)))
+    return createStringError(inconvertibleErrorCode(),
+                             "invalid Storage callback Entry");
+  PassManager pm(&context);
+  if (failed(configureLowering(pm, ts)) ||
+      failed(firtool::populatePreprocessTransforms(pm, options)) ||
+      failed(populateFIRRTLCore(pm, options, "storage.fir", true)) ||
+      failed(pm.run(module)))
+    return createStringError(inconvertibleErrorCode(),
+                             "Storage callback lowering failed");
+  auto emitted =
+      kind == ExportCpp::StorageCompileKind::Predicate
+          ? ExportCpp::exportCppPredicate(module, os, cppDisableFilter)
+          : ExportCpp::exportCpp(module, os);
+  if (failed(emitted))
+    return createStringError(inconvertibleErrorCode(),
+                             "Storage callback emission failed");
+  return result;
+}
+
 /// Process a single buffer of the input.
 static LogicalResult processBuffer(
     MLIRContext &context, firtool::FirtoolOptions &firtoolOptions,
     TimingScope &ts, llvm::SourceMgr &sourceMgr,
     std::optional<std::unique_ptr<llvm::ToolOutputFile>> &outputFile) {
+
+  if (cppStorage) {
+    if (outputFormat != OutputCpp || cppPredicate || cppStorageLayout ||
+        cppStorageABI)
+      return emitError(
+          UnknownLoc::get(&context),
+          "Storage compilation requires --emit-cpp without other C++ modes");
+    return ExportCpp::exportCppStorage(
+        sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
+        (*outputFile)->os(),
+        [&](ModuleOp module, ExportCpp::StorageCompileKind kind) {
+          return compileStorageCircuit(module, firtoolOptions, ts, kind);
+        },
+        context,
+        [&](StringRef input) {
+          return importStorageCircuit(context, ts, input);
+        });
+  }
+
+  if (cppStorageABI) {
+    if (outputFormat != OutputCpp || cppPredicate || cppStorageLayout ||
+        cppDisableFilter)
+      return emitError(
+          UnknownLoc::get(&context),
+          "Storage ABI requires --emit-cpp without other C++ modes");
+    return ExportCpp::exportCppStorageABI(
+        sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
+        (*outputFile)->os(), context);
+  }
 
   // Add the annotation file if one was explicitly specified.
   unsigned numAnnotationFiles = 0;
@@ -392,16 +503,8 @@ static LogicalResult processBuffer(
                  << " sec\n";
   }
 
-  // Apply any pass manager command line options.
   PassManager pm(&context);
-  pm.enableVerifier(verifyPasses);
-  pm.enableTiming(ts);
-  if (verbosePassExecutions)
-    pm.addInstrumentation(
-        std::make_unique<
-            VerbosePassInstrumentation<firrtl::CircuitOp, mlir::ModuleOp>>(
-            "firtool"));
-  if (failed(applyPassManagerCLOptions(pm)))
+  if (failed(configureLowering(pm, ts)))
     return failure();
 
   if (failed(firtool::populatePreprocessTransforms(pm, firtoolOptions)))
@@ -415,25 +518,10 @@ static LogicalResult processBuffer(
     return printOp(*module, (*outputFile)->os());
   }
 
-  if (!highFIRRTLPassPlugin.empty())
-    if (failed(parsePassPipeline(StringRef(highFIRRTLPassPlugin), pm)))
-      return failure();
-
-  if (failed(firtool::populateCHIRRTLToLowFIRRTL(pm, firtoolOptions,
-                                                 inputFilename)))
+  if (failed(populateFIRRTLCore(pm, firtoolOptions, inputFilename,
+                                outputFormat != OutputIRFir)))
     return failure();
-
-  if (!lowFIRRTLPassPlugin.empty())
-    if (failed(parsePassPipeline(StringRef(lowFIRRTLPassPlugin), pm)))
-      return failure();
-
-  // Lower if we are going to verilog or if lowering was specifically requested.
   if (outputFormat != OutputIRFir) {
-    if (failed(firtool::populateLowFIRRTLToHW(pm, firtoolOptions)))
-      return failure();
-    if (!hwPassPlugin.empty())
-      if (failed(parsePassPipeline(StringRef(hwPassPlugin), pm)))
-        return failure();
     if (outputFormat != OutputIRHW && outputFormat != OutputCpp)
       if (failed(firtool::populateHWToSV(pm, firtoolOptions)))
         return failure();
@@ -639,7 +727,9 @@ static LogicalResult executeFirtool(MLIRContext &context,
 
   // Figure out the input format if unspecified.
   if (inputFormat == InputUnspecified) {
-    if (StringRef(inputFilename).ends_with(".fir"))
+    if (cppStorage || cppStorageABI)
+      inputFormat = InputFIRFile;
+    else if (StringRef(inputFilename).ends_with(".fir"))
       inputFormat = InputFIRFile;
     else if (StringRef(inputFilename).ends_with(".mlir") ||
              StringRef(inputFilename).ends_with(".mlirbc") ||
