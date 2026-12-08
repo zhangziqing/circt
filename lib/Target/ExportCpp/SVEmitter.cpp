@@ -50,7 +50,8 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
            symbol + "(" + svArguments(bridge.arguments) +
            ");\n  always_comb "
            "begin\n    value = " +
-           symbol + "(index, epoch);\n  end\nendmodule\n";
+           std::to_string(bridge.width) + "'(" + symbol +
+           "(index, epoch));\n  end\nendmodule\n";
   if (!batch) {
     call = "index, epoch";
   }
@@ -75,7 +76,8 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
       call += ", " + bits;
     }
     std::reverse(names.begin(), names.end());
-    outputs += "    " + value + " = {" + join(names) + "};\n";
+    outputs += "    " + value + " = " + std::to_string(width) + "'({" +
+               join(names) + "});\n";
   }
   return "module " + name.str() + "(input epoch" + ports +
          ");\n  import \"DPI-C\" function void " + symbol + "(" +
