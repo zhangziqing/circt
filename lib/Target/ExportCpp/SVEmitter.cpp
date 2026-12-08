@@ -55,19 +55,21 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
     call = "index, epoch";
   }
   for (unsigned i = 0; i < count; ++i) {
+    auto width =
+        batch && !bridge.results.empty() ? bridge.results[i] : bridge.width;
     auto index = batch ? "index_" + std::to_string(i) : "index";
     auto value = batch ? "value_" + std::to_string(i) : "value";
     ports += ", input [63:0] " + index + ", output logic [" +
-             std::to_string(bridge.width - 1) + ":0] " + value;
+             std::to_string(width - 1) + ":0] " + value;
     if (batch) {
       call += ", " + index;
     }
     std::vector<std::string> names;
-    for (unsigned j = 0; j < words(bridge.width); ++j) {
+    for (unsigned j = 0; j < words(width); ++j) {
       auto bits = "bits_" + std::to_string(i) +
-                  (bridge.width > 64 && batch ? "_word_" + std::to_string(j)
-                   : !batch                   ? "_" + std::to_string(j)
-                                              : "");
+                  (width > 64 && batch ? "_word_" + std::to_string(j)
+                   : !batch            ? "_" + std::to_string(j)
+                                       : "");
       names.push_back(bits);
       locals += "  longint unsigned " + bits + ";\n";
       call += ", " + bits;
@@ -130,7 +132,8 @@ static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
 }
 std::string circt::ExportCpp::emitIntentionBridge(const IntentionBridge &bridge,
                                                   StringRef name) {
-  if (bridge.kind == "read" || bridge.kind == "batch")
+  if (bridge.kind == "read" || bridge.kind == "read_field" ||
+      bridge.kind == "batch")
     return readBridge(bridge, name);
   if (bridge.kind == "query")
     return queryBridge(bridge, name);
