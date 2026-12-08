@@ -289,7 +289,7 @@ public:
   template <unsigned High, unsigned Low>
   constexpr Bits<High - Low + 1> slice() const {
     static_assert(Low <= High && High < Width, "invalid Bits slice");
-    return Bits<High - Low + 1>{as_uint().template right<Width>(Low)};
+    return as_uint().template right<High - Low + 1>(Low);
   }
   template <unsigned Count>
   constexpr Bits<Count> head() const {
