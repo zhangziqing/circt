@@ -442,6 +442,13 @@ public:
         return false;
       if (version >= 7 && !operands("params", op.parameters, true))
         return false;
+      if (version < 7)
+        if (auto *params = value.getAsObject()->get("params")) {
+          auto *array = params->getAsArray();
+          if (!array || !array->empty())
+            return reportInvalid(path.field("params"),
+                                 "Storage callback parameters require schema 7");
+        }
       if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp") {
         if (!operand("guard", op.guard))
           return false;
