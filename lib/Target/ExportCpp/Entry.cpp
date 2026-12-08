@@ -1,5 +1,5 @@
-//===- CppColumns.cpp - Field layout for column C++ access
-//-----------------===//
+//===- Entry.cpp - Logical Entry schema and packed input lowering
+//----------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -7,65 +7,114 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Entry.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
-#include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/STLExtras.h"
+#include <algorithm>
 
 using namespace circt;
 using namespace mlir;
+using namespace circt::ExportCpp;
 
 namespace {
-LogicalResult collectEntryWidths(Type type, SmallVectorImpl<unsigned> &widths) {
+LogicalResult collectFields(firrtl::FIRRTLBaseType type, std::string path,
+                            llvm::SmallVector<unsigned> indices,
+                            EntrySchema &schema) {
   if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
-    for (auto field : llvm::reverse(bundle.getElements()))
-      if (field.isFlip || failed(collectEntryWidths(field.type, widths)))
+    for (unsigned i = bundle.getNumElements(); i-- > 0;) {
+      auto field = bundle.getElement(i);
+      auto child = indices;
+      child.push_back(i);
+      if (field.isFlip ||
+          failed(collectFields(field.type,
+                               path + "." + field.name.getValue().str(),
+                               std::move(child), schema)))
         return failure();
+    }
     return success(!bundle.getElements().empty());
   }
   if (auto vector = dyn_cast<firrtl::FVectorType>(type)) {
-    for (unsigned i = 0; i < vector.getNumElements(); ++i)
-      if (failed(collectEntryWidths(vector.getElementType(), widths)))
+    for (unsigned i = 0; i < vector.getNumElements(); ++i) {
+      auto child = indices;
+      child.push_back(i);
+      if (failed(collectFields(vector.getElementType(),
+                               path + "[" + std::to_string(i) + "]",
+                               std::move(child), schema)))
         return failure();
+    }
     return success(vector.getNumElements() != 0);
   }
   if (!isa<firrtl::UIntType, firrtl::SIntType>(type))
     return failure();
-  auto width = cast<firrtl::FIRRTLBaseType>(type).getBitWidthOrSentinel();
-  if (width < 1 || width > 64)
+  auto width = type.getBitWidthOrSentinel();
+  if (width < 1)
     return failure();
-  widths.push_back(width);
+  schema.fields.push_back({std::move(path), type, schema.width, unsigned(width),
+                           std::move(indices)});
+  schema.width += width;
   return success();
 }
 } // namespace
 
 namespace {
 Value unpackEntry(OpBuilder &builder, Location loc, Type type, Value packed,
-                  unsigned &offset) {
+                  const EntrySchema &schema, unsigned &nextField) {
   if (auto bundle = dyn_cast<firrtl::BundleType>(type)) {
     SmallVector<Value> fields(bundle.getNumElements());
     for (unsigned i = bundle.getNumElements(); i-- > 0;)
-      fields[i] =
-          unpackEntry(builder, loc, bundle.getElement(i).type, packed, offset);
+      fields[i] = unpackEntry(builder, loc, bundle.getElement(i).type, packed,
+                              schema, nextField);
     return builder.create<firrtl::BundleCreateOp>(loc, bundle, fields);
   }
   if (auto vector = dyn_cast<firrtl::FVectorType>(type)) {
     SmallVector<Value> elements;
     for (unsigned i = 0; i < vector.getNumElements(); ++i)
-      elements.push_back(
-          unpackEntry(builder, loc, vector.getElementType(), packed, offset));
+      elements.push_back(unpackEntry(builder, loc, vector.getElementType(),
+                                     packed, schema, nextField));
     return builder.create<firrtl::VectorCreateOp>(loc, vector, elements);
   }
-  auto width = cast<firrtl::FIRRTLBaseType>(type).getBitWidthOrSentinel();
-  Value bits = builder.create<firrtl::BitsPrimOp>(loc, packed,
-                                                  offset + width - 1, offset);
-  offset += width;
+  const auto &field = schema.fields[nextField++];
+  Value bits = builder.create<firrtl::BitsPrimOp>(
+      loc, packed, field.offset + field.width - 1, field.offset);
   if (isa<firrtl::SIntType>(type))
     bits = builder.create<firrtl::AsSIntPrimOp>(loc, bits);
   return bits;
 }
 } // namespace
+
+FailureOr<EntrySchema> EntrySchema::get(Type type) {
+  EntrySchema schema;
+  schema.type = dyn_cast<firrtl::FIRRTLBaseType>(type);
+  if (!schema.type || failed(collectFields(schema.type, "", {}, schema)))
+    return failure();
+  return schema;
+}
+
+llvm::SmallVector<EntrySlice> EntrySchema::slices(unsigned offset,
+                                                  unsigned width) const {
+  llvm::SmallVector<EntrySlice> result;
+  for (auto field : llvm::enumerate(fields)) {
+    unsigned low = std::max(offset, field.value().offset);
+    unsigned high =
+        std::min(offset + width, field.value().offset + field.value().width);
+    if (low < high)
+      result.push_back({unsigned(field.index()), low - field.value().offset,
+                        high - low, low - offset});
+  }
+  return result;
+}
+
+FailureOr<EntrySchema> ExportCpp::getCppEntry(ModuleOp module) {
+  auto type = module->getAttrOfType<TypeAttr>("cpp.entry_type");
+  if (!type)
+    return EntrySchema{};
+  auto schema = EntrySchema::get(type.getValue());
+  if (failed(schema))
+    return module.emitError("invalid preserved C++ Entry type");
+  return schema;
+}
 
 LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
@@ -85,18 +134,17 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
            firrtl::FVectorType>(entry.getType()))
     return success(); // Let the ordinary exporter diagnose unsupported ports.
   if (auto integer = dyn_cast<firrtl::IntType>(entry.getType()))
-    if (integer.getWidthOrSentinel() < 1 || integer.getWidthOrSentinel() > 64)
+    if (integer.getWidthOrSentinel() < 1)
       return success();
-  SmallVector<unsigned> widths;
-  if (failed(collectEntryWidths(entry.getType(), widths)))
+  auto schema = EntrySchema::get(entry.getType());
+  if (failed(schema))
     return function.emitError(
         "C++ Entry requires nonempty passive integer fields with known widths");
-  auto original = cast<firrtl::FIRRTLBaseType>(entry.getType());
-  auto width = firrtl::getBitWidth(original);
-  if (!width || *width < 1 || *width > 64)
-    return function.emitError("C++ Entry must fit in 64 bits");
+  auto original = schema->type;
+  if (schema->width < 1)
+    return function.emitError("C++ Entry must have a positive known width");
   module->setAttr("cpp.entry_type", TypeAttr::get(original));
-  auto packed = firrtl::UIntType::get(module.getContext(), *width);
+  auto packed = firrtl::UIntType::get(module.getContext(), schema->width);
   if (original == packed)
     return success();
   SmallVector<Attribute> types(function.getPortTypes());
@@ -107,20 +155,10 @@ LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
   SmallVector<OpOperand *> uses;
   for (auto &use : entry.getUses())
     uses.push_back(&use);
-  unsigned offset = 0;
-  auto unpack =
-      unpackEntry(builder, function.getLoc(), original, entry, offset);
+  unsigned nextField = 0;
+  auto unpack = unpackEntry(builder, function.getLoc(), original, entry,
+                            *schema, nextField);
   for (auto *use : uses)
     use->set(unpack);
-  return success();
-}
-
-LogicalResult ExportCpp::getCppEntryWidths(ModuleOp module,
-                                           SmallVectorImpl<unsigned> &widths) {
-  auto type = module->getAttrOfType<TypeAttr>("cpp.entry_type");
-  if (!type)
-    return success();
-  if (failed(collectEntryWidths(type.getValue(), widths)))
-    return module.emitError("invalid preserved C++ Entry type");
   return success();
 }
