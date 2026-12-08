@@ -25,6 +25,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/KnownBits.h"
 #include "llvm/Support/raw_ostream.h"
 #include <optional>
 #include <set>
@@ -151,6 +152,8 @@ private:
       ExportCpp::emitBitsRuntime(os);
     else
       os << "#include <cstdint>\n";
+    if (usesArrays && !useBits)
+      os << "#include <array>\n";
     if (entry)
       os << "#include <cstddef>\n";
     os << "\n";
@@ -192,6 +195,10 @@ private:
   LogicalResult emitOperation(Operation *op, raw_ostream &bodyOS) {
     if (op->getNumResults() != 1)
       return emitUnsupported(op);
+    if (auto create = dyn_cast<hw::ArrayCreateOp>(op))
+      return emitArrayCreate(create, bodyOS);
+    if (auto get = dyn_cast<hw::ArrayGetOp>(op))
+      return emitArrayGet(get, bodyOS);
     auto resultType = op->getResult(0).getType();
     auto resultWidth = getIntegerWidth(resultType);
     if (resultWidth < 0) {
@@ -263,6 +270,54 @@ private:
       bodyOS << " = (" << expressionText << ") & " << maskForWidth(resultWidth)
              << ";\n";
     valueNames[op->getResult(0)] = std::move(valueName);
+    return success();
+  }
+
+  LogicalResult emitArrayCreate(hw::ArrayCreateOp op, raw_ostream &bodyOS) {
+    auto type = cast<hw::ArrayType>(op.getType());
+    auto width = getIntegerWidth(type.getElementType());
+    if (width < 0)
+      return op.emitOpError("--emit-cpp requires integer array elements");
+    usesArrays = true;
+    std::string name = "v" + std::to_string(nextValue++);
+    bodyOS << "  const std::array<" << valueType(width) << ", "
+           << type.getNumElements() << "> " << name << "{{";
+    // HW operands are ordered from the most significant element to index zero.
+    for (auto element : llvm::enumerate(llvm::reverse(op.getInputs()))) {
+      if (element.index())
+        bodyOS << ", ";
+      if (failed(emitReference(op, element.value(), bodyOS)))
+        return failure();
+    }
+    bodyOS << "}};\n";
+    valueNames[op.getResult()] = std::move(name);
+    return success();
+  }
+
+  LogicalResult emitArrayGet(hw::ArrayGetOp op, raw_ostream &bodyOS) {
+    auto type = cast<hw::ArrayType>(op.getInput().getType());
+    auto width = getIntegerWidth(type.getElementType());
+    auto indexWidth = getIntegerWidth(op.getIndex().getType());
+    if (width < 0 || indexWidth < 0 || indexWidth > nativeIntegerWidth)
+      return op.emitOpError("--emit-cpp requires integer array elements and an "
+                            "index of at most 64 bits");
+    // The two-state exporter cannot represent an out-of-range packed-array X.
+    // Reject accesses whose bounds cannot be proved rather than inventing a
+    // value or allowing an out-of-bounds C++ access.
+    auto maxIndex = comb::computeKnownBits(op.getIndex()).getMaxValue();
+    if (maxIndex.getZExtValue() >= type.getNumElements())
+      return op.emitOpError(
+          "--emit-cpp requires a provably in-bounds array "
+          "index; out-of-range reads have no two-state value");
+    auto array = valueNames.find(op.getInput());
+    auto index = valueNames.find(op.getIndex());
+    if (array == valueNames.end() || index == valueNames.end())
+      return op.emitOpError("uses a value not emitted by --emit-cpp");
+    std::string name = "v" + std::to_string(nextValue++);
+    bodyOS << "  const " << valueType(width) << " " << name << " = "
+           << array->second << "[" << index->second
+           << (useBits ? ".to_uint64()" : "") << "];\n";
+    valueNames[op.getResult()] = std::move(name);
     return success();
   }
 
@@ -593,6 +648,7 @@ private:
   raw_ostream &os;
   const ExportCpp::EntryLayout *entry;
   bool useBits;
+  bool usesArrays = false;
   llvm::DenseMap<Value, std::string> valueNames;
   unsigned nextValue = 0;
 };
