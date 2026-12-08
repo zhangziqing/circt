@@ -398,6 +398,11 @@ public:
     if (order != ordinal)
       return reportInvalid(path.field("ordinal"),
                            "invalid Storage operation order");
+    if (version < 8 && (op.kind == "ReadFieldOp" ||
+                        op.kind == "UpdateFieldOp" ||
+                        op.kind == "ForeachFieldOp"))
+      return reportInvalid(path.field("$type"),
+                           "Storage field reads and callbacks require schema 8");
     auto operand = [&](StringLiteral name, uint64_t &id) {
       auto *field = getField(value, name, path);
       if (!field || !parseIdField(*field, "value", id, path.field(name)))
