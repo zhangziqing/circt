@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#ifndef CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
-#define CIRCT_EXPORTCPP_STORAGE_ANALYSIS_H
+#ifndef CIRCT_EXPORTCPP_INTENTION_ANALYSIS_H
+#define CIRCT_EXPORTCPP_INTENTION_ANALYSIS_H
 #include "Entry.h"
 #include "llvm/ADT/DenseMap.h"
 #include <optional>
@@ -10,7 +10,7 @@ namespace circt::ExportCpp {
 // Only complete representable conjunctive factors may be discharged.
 class PredicateAnalysis {
 public:
-  PredicateAnalysis(mlir::Value entry, const EntrySchema &schema);
+  PredicateAnalysis(mlir::Value entry, const EntryLayout &schema);
   bool dependsOnEntry(mlir::Value value);
   std::optional<unsigned> entryBit(mlir::Value value, unsigned bit = 0);
   bool representable(mlir::Value value);
@@ -29,15 +29,15 @@ struct FieldAccess {
   std::set<unsigned> reads, writes, computes;
   bool uncertain = false;
 };
-struct StorageAnalysis {
-  EntrySchema entry;
+struct IntentionAnalysis {
+  EntryLayout entry;
   std::string name;
   llvm::SmallVector<FieldAccess> accesses;
 };
-int64_t storageCost(llvm::ArrayRef<unsigned> group,
-                    const StorageAnalysis &analysis);
-struct StorageIR;
-mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
-mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageIR &storage);
+int64_t intentionCost(llvm::ArrayRef<unsigned> group,
+                      const IntentionAnalysis &analysis);
+struct IntentionIR;
+mlir::FailureOr<IntentionAnalysis> analyzeIntention(mlir::ModuleOp module);
+mlir::FailureOr<IntentionAnalysis> analyzeIntention(const IntentionIR &storage);
 } // namespace circt::ExportCpp
 #endif

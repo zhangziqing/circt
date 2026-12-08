@@ -21,17 +21,17 @@ struct EntrySlice {
 };
 
 /// Logical fields in packed hardware order, independent of physical groups.
-struct EntrySchema {
+struct EntryLayout {
   firrtl::FIRRTLBaseType type;
   llvm::SmallVector<EntryField> fields;
   unsigned width = 0;
 
   std::optional<EntryField> member(llvm::StringRef path) const;
-  static mlir::FailureOr<EntrySchema> get(mlir::Type type);
+  static mlir::FailureOr<EntryLayout> get(mlir::Type type);
   llvm::SmallVector<EntrySlice> slices(unsigned offset, unsigned width) const;
 };
 
 /// Recover the logical schema preserved across aggregate lowering.
-mlir::FailureOr<EntrySchema> getCppEntry(mlir::ModuleOp module);
+mlir::FailureOr<EntryLayout> getCppEntry(mlir::ModuleOp module);
 } // namespace circt::ExportCpp
 #endif
