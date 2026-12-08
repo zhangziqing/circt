@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#include "StorageIR.h"
+#include "IntentionIR.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "mlir/IR/OperationSupport.h"
 #include "llvm/ADT/APInt.h"
@@ -136,11 +136,11 @@ namespace {
 // a second language. Decimal reset strings are retained without host rounding.
 class Reader {
 public:
-  Reader(MLIRContext &context, StorageImporter import)
+  Reader(MLIRContext &context, IntentionImporter import)
       : import(import), context(context) {}
-  StorageImporter import;
+  IntentionImporter import;
   MLIRContext &context;
-  bool parseEntryShape(const json::Value &value, EntrySchema &result,
+  bool parseEntryShape(const json::Value &value, EntryLayout &result,
                        json::Path path) {
     std::string kind;
     if (!parseTag(value, kind, path))
@@ -180,7 +180,7 @@ public:
         if (name.empty() || !names.insert(name).second)
           return reportInvalid(fieldPath.index(0),
                                "duplicate or empty Storage field");
-        EntrySchema child;
+        EntryLayout child;
         if (!parseEntryShape((*pair)[1], child, fieldPath.index(1)))
           return false;
         width += child.width;
@@ -197,7 +197,7 @@ public:
       if (count <= 0 || count > std::numeric_limits<int>::max())
         return reportInvalid(path.field("size"), "invalid Storage vector size");
       auto *element = getField(value, "element", path);
-      EntrySchema child;
+      EntryLayout child;
       if (!element || !parseEntryShape(*element, child, path.field("element")))
         return false;
       if (count * uint64_t(child.width) > std::numeric_limits<int>::max())
@@ -205,13 +205,13 @@ public:
       type = firrtl::FVectorType::get(child.type, count);
     } else
       return reportInvalid(path, "unsupported Storage logical type");
-    auto schema = EntrySchema::get(type);
+    auto schema = EntryLayout::get(type);
     if (failed(schema))
       return reportInvalid(path, "invalid Storage logical type");
     result = std::move(*schema);
     return true;
   }
-  bool parseEntryLayout(const json::Value &value, EntrySchema &result,
+  bool parseEntryLayout(const json::Value &value, EntryLayout &result,
                         json::Path path) {
     auto *shape = getField(value, "shape", path);
     if (!shape || !parseEntryShape(*shape, result, path.field("shape")))
@@ -260,7 +260,7 @@ public:
       return reportInvalid(leavesPath, "unexpected Storage logical leaf");
     return true;
   }
-  bool validateCallback(const StorageFunction &callback, json::Path path) {
+  bool validateCallback(const IntentionFunction &callback, json::Path path) {
     if (!callback.ir)
       return reportInvalid(path.field("chirrtl"),
                            "invalid captured Storage circuit");
@@ -294,7 +294,7 @@ public:
                            "invalid captured Storage output");
     return true;
   }
-  bool parseFunction(const json::Value &value, StorageFunction &result,
+  bool parseFunction(const json::Value &value, IntentionFunction &result,
                      json::Path path) {
     auto *identity = getField(value, "id", path);
     if (!identity || !parseValueId(*identity, result.id, path.field("id")))
@@ -315,7 +315,7 @@ public:
       return false;
     auto inputsPath = path.field("inputs");
     for (auto input : llvm::enumerate(*inputs)) {
-      EntrySchema schema;
+      EntryLayout schema;
       if (!parseEntryLayout(input.value(), schema,
                             inputsPath.index(input.index())))
         return false;
@@ -328,7 +328,7 @@ public:
     result.ir = import(result.body);
     return validateCallback(result, path);
   }
-  bool parseInitialState(const json::Value &value, StorageIR &storage,
+  bool parseInitialState(const json::Value &value, IntentionIR &storage,
                          json::Path path) {
     std::string kind;
     if (!parseTag(value, kind, path))
@@ -382,8 +382,8 @@ public:
     }
     return true;
   }
-  bool parseOperation(const json::Value &value, StorageOperation &op,
-                      const StorageIR &storage,
+  bool parseOperation(const json::Value &value, IntentionOperation &op,
+                      const IntentionIR &storage,
                       const llvm::DenseSet<uint64_t> &functions,
                       unsigned ordinal, unsigned version, json::Path path) {
     json::ObjectMapper map(value, path);
@@ -492,8 +492,8 @@ public:
                            "invalid Storage field selection");
     return true;
   }
-  bool parseStorageIR(const json::Value &value, StorageIR &result,
-                      json::Path path) {
+  bool parseIntentionIR(const json::Value &value, IntentionIR &result,
+                        json::Path path) {
     json::ObjectMapper map(value, path);
     int64_t version = 0, entries = 0;
     if (!map || !map.map("schemaVersion", version) ||
@@ -530,7 +530,7 @@ public:
       if (!parseIdField(value.value(), "id", id, valuePath))
         return false;
       auto *type = getField(value.value(), "tpe", valuePath);
-      EntrySchema schema;
+      EntryLayout schema;
       if (!type || !parseEntryShape(*type, schema, valuePath.field("tpe")))
         return false;
       if (!result.values.emplace(id, std::move(schema)).second)
@@ -543,7 +543,7 @@ public:
     auto functionsPath = path.field("functions");
     for (auto function : llvm::enumerate(*functions)) {
       auto functionPath = functionsPath.index(function.index());
-      StorageFunction callback;
+      IntentionFunction callback;
       if (!parseFunction(function.value(), callback, functionPath))
         return false;
       if (!functionIds.insert(callback.id).second)
@@ -561,7 +561,7 @@ public:
     auto operationsPath = path.field("operations");
     for (auto operation : llvm::enumerate(*operations)) {
       auto operationPath = operationsPath.index(operation.index());
-      StorageOperation op;
+      IntentionOperation op;
       if (!parseOperation(operation.value(), op, result, functionIds,
                           operation.index(), version, operationPath))
         return false;
@@ -570,11 +570,11 @@ public:
                              "invalid Storage operation order");
       result.operations.push_back(std::move(op));
     }
-    return validateStorageIR(result, path);
+    return validateIntentionIR(result, path);
   }
-  bool validateOperation(const StorageIR &storage, const StorageOperation &op,
-                         json::Path path) {
-    auto valueType = [&](uint64_t id) -> const EntrySchema & {
+  bool validateOperation(const IntentionIR &storage,
+                         const IntentionOperation &op, json::Path path) {
+    auto valueType = [&](uint64_t id) -> const EntryLayout & {
       return storage.values.at(id);
     };
     auto guard = [&] {
@@ -603,7 +603,7 @@ public:
       if (!guard() || !index())
         return false;
       if (valueType(op.value).type !=
-          storageMember(storage.entry, op.path).type)
+          intentionMember(storage.entry, op.path).type)
         return reportInvalid(path.field("value"),
                              "invalid Storage write value");
       return true;
@@ -634,7 +634,7 @@ public:
         return false;
       if (function.output.type != firrtl::UIntType::get(&context, 1) ||
           valueType(op.value).type !=
-              storageMember(storage.entry, op.path).type)
+              intentionMember(storage.entry, op.path).type)
         return reportInvalid(path, "invalid Storage CAM write");
       return true;
     }
@@ -665,7 +665,7 @@ public:
     }
     return true;
   }
-  bool validateStorageIR(const StorageIR &storage, json::Path path) {
+  bool validateIntentionIR(const IntentionIR &storage, json::Path path) {
     llvm::DenseSet<uint64_t> results;
     auto operationsPath = path.field("operations");
     for (auto operation : llvm::enumerate(storage.operations)) {
@@ -682,16 +682,16 @@ public:
 };
 } // namespace
 
-Expected<std::vector<StorageIR>> circt::ExportCpp::importStorageJson(
-    const json::Value &input, MLIRContext &context, StorageImporter import) {
+Expected<std::vector<IntentionIR>> circt::ExportCpp::importIntentionJson(
+    const json::Value &input, MLIRContext &context, IntentionImporter import) {
   Reader reader(context, import);
   json::Path::Root root;
   json::Path path(root);
-  std::vector<StorageIR> result;
+  std::vector<IntentionIR> result;
   llvm::DenseSet<uint64_t> ids;
   auto add = [&](const json::Value &value, json::Path path) {
-    StorageIR descriptor;
-    if (!reader.parseStorageIR(value, descriptor, path))
+    IntentionIR descriptor;
+    if (!reader.parseIntentionIR(value, descriptor, path))
       return false;
     if (!ids.insert(descriptor.id).second)
       return reportInvalid(path.field("id"), "duplicate Storage identity");
@@ -704,7 +704,7 @@ Expected<std::vector<StorageIR>> circt::ExportCpp::importStorageJson(
         return root.getError();
   } else if (!add(input, path))
     return root.getError();
-  std::map<uint64_t, const StorageFunction *> functions;
+  std::map<uint64_t, const IntentionFunction *> functions;
   for (auto storage : llvm::enumerate(result)) {
     auto storagePath = input.getAsArray() ? path.index(storage.index()) : path;
     auto functionsPath = storagePath.field("functions");
@@ -732,8 +732,8 @@ Expected<std::vector<StorageIR>> circt::ExportCpp::importStorageJson(
   llvm::sort(result, [](auto &a, auto &b) { return a.id < b.id; });
   return result;
 }
-EntryField circt::ExportCpp::storageMember(const EntrySchema &shape,
-                                           StringRef path) {
+EntryField circt::ExportCpp::intentionMember(const EntryLayout &shape,
+                                             StringRef path) {
   auto field = shape.member(path);
   assert(field && "validated Storage field");
   return *field;

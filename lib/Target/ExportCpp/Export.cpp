@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "Emitter.h"
-#include "StorageAnalysis.h"
-#include "StorageIR.h"
+#include "IntentionAnalysis.h"
+#include "IntentionIR.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Diagnostics.h"
@@ -18,9 +18,9 @@ using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
 
-static Expected<json::Object> storageBridge(const json::Value &request);
-static Expected<std::vector<StorageBridge>>
-prepareStorageInterfaces(const StorageIR &storage);
+static Expected<json::Object> intentionBridge(const json::Value &request);
+static Expected<std::vector<IntentionBridge>>
+prepareIntentionInterfaces(const IntentionIR &storage);
 
 namespace {
 bool isMetadataOperation(Operation &op) {
@@ -145,7 +145,7 @@ bool isCppIdentifier(StringRef name) {
 } // namespace
 
 LogicalResult ExportCpp::emitFunction(ModuleOp module, raw_ostream &os,
-                                      const EntrySchema *entry) {
+                                      const EntryLayout *entry) {
   SmallVector<hw::HWModuleOp> modules;
   for (Operation &op : module.getBody()->getOperations()) {
     if (auto hwModule = dyn_cast<hw::HWModuleOp>(op)) {
@@ -196,39 +196,39 @@ LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
 
 LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
                                          llvm::raw_ostream &os) {
-  auto analysis = analyzeStorage(module);
+  auto analysis = analyzeIntention(module);
   if (failed(analysis))
     return failure();
-  return emitStorage(analysis->entry, analysis->name,
-                     planStorageLayout(*analysis), os);
+  return emitIntention(analysis->entry, analysis->name,
+                       planPhysicalLayout(*analysis), os);
 }
 
-static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
-                                               StorageCompiler compile) {
+static Expected<json::Object> compileIntentionIR(ArrayRef<IntentionIR> models,
+                                                 IntentionCompiler compile) {
   json::Object files;
-  std::map<uint64_t, const StorageFunction *> functions;
+  std::map<uint64_t, const IntentionFunction *> functions;
   std::set<uint64_t> predicates;
-  std::vector<std::vector<StorageBridge>> interfaces;
+  std::vector<std::vector<IntentionBridge>> interfaces;
   for (auto &s : models) {
-    auto prepared = prepareStorageInterfaces(s);
+    auto prepared = prepareIntentionInterfaces(s);
     if (!prepared)
       return prepared.takeError();
     for (auto &bridge : *prepared)
-      files[bridge.name + ".sv"] = emitStorageBridge(bridge, bridge.name);
+      files[bridge.name + ".sv"] = emitIntentionBridge(bridge, bridge.name);
     interfaces.push_back(std::move(*prepared));
     for (auto &op : s.operations)
       if (op.kind == "CamWriteOp" || op.kind == "CamQueryOp")
         predicates.insert(op.function);
     for (auto &f : s.functions)
       functions.emplace(f.id, &f);
-    auto analysis = analyzeStorage(s);
+    auto analysis = analyzeIntention(s);
     if (failed(analysis))
       return createStringError(inconvertibleErrorCode(),
                                "Storage analysis failed");
     std::string layout;
     raw_string_ostream layoutOS(layout);
-    if (failed(emitStorage(analysis->entry, analysis->name,
-                           planStorageLayout(*analysis), layoutOS)))
+    if (failed(emitIntention(analysis->entry, analysis->name,
+                             planPhysicalLayout(*analysis), layoutOS)))
       return createStringError(inconvertibleErrorCode(),
                                "Storage layout emission failed");
     files["storage_layout_" + std::to_string(s.id) + ".hpp"] =
@@ -237,8 +237,8 @@ static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
   for (auto &item : functions) {
     auto &f = *item.second;
     auto predicate = predicates.count(f.id);
-    auto source = compile(*f.ir, predicate ? StorageCompileKind::Predicate
-                                           : StorageCompileKind::Function);
+    auto source = compile(*f.ir, predicate ? IntentionCompileKind::Predicate
+                                           : IntentionCompileKind::Function);
     if (!source)
       return source.takeError();
     auto path = "storage_functions/function_" + std::to_string(f.id) + ".hpp";
@@ -247,36 +247,34 @@ static Expected<json::Object> compileStorageIR(ArrayRef<StorageIR> models,
   }
   if (!functions.empty())
     files["storage_functions.hpp"] =
-        storageFunctionBindings(functions, predicates);
-  files["storage_dpi.cpp"] = storageExecutionCpp(models, interfaces);
+        intentionFunctionBindings(functions, predicates);
+  files["storage_dpi.cpp"] = intentionExecutionCpp(models, interfaces);
   std::string runtime;
   raw_string_ostream runtimeStream(runtime);
-  emitStorageRuntime(runtimeStream);
+  emitIntentionRuntime(runtimeStream);
   files["storage.hpp"] = std::move(runtime);
   return std::move(files);
 }
 
-mlir::LogicalResult circt::ExportCpp::exportCppStorage(StringRef input,
-                                                       raw_ostream &os,
-                                                       StorageCompiler compile,
-                                                       MLIRContext &context,
-                                                       StorageImporter import) {
+mlir::LogicalResult circt::ExportCpp::exportCppStorage(
+    StringRef input, raw_ostream &os, IntentionCompiler compile,
+    MLIRContext &context, IntentionImporter import) {
   auto value = json::parse(input);
   if (!value)
     return emitError(UnknownLoc::get(&context), toString(value.takeError()));
   if (auto *object = value->getAsObject())
     if (auto *request = object->get("bridge")) {
-      auto bridge = storageBridge(*request);
+      auto bridge = intentionBridge(*request);
       if (!bridge)
         return emitError(UnknownLoc::get(&context),
                          toString(bridge.takeError()));
       os << formatv("{0:2}", json::Value(std::move(*bridge)));
       return mlir::success();
     }
-  auto models = importStorageJson(*value, context, import);
+  auto models = importIntentionJson(*value, context, import);
   if (!models)
     return emitError(UnknownLoc::get(&context), toString(models.takeError()));
-  auto files = compileStorageIR(*models, compile);
+  auto files = compileIntentionIR(*models, compile);
   if (!files)
     return emitError(UnknownLoc::get(&context), toString(files.takeError()));
   auto addDescriptor = [&](const json::Value &descriptor) {
@@ -295,7 +293,7 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(StringRef input,
   return mlir::success();
 }
 
-StorageResultPacking::StorageResultPacking(ArrayRef<unsigned> widths) {
+IntentionResultPacking::IntentionResultPacking(ArrayRef<unsigned> widths) {
   unsigned next = 0;
   for (unsigned width : widths) {
     if (next % 64 && next % 64 + width > 64)
@@ -305,13 +303,13 @@ StorageResultPacking::StorageResultPacking(ArrayRef<unsigned> widths) {
   }
   words = (next + 63) / 64;
 }
-static std::string storageSymbol(StringRef kind, uint64_t storage) {
+static std::string intentionSymbol(StringRef kind, uint64_t storage) {
   return ("intention_storage_" + kind + "_" + Twine(storage)).str();
 }
 
-static std::vector<StoragePort>
-storageExpandedPorts(ArrayRef<StoragePort> ports) {
-  std::vector<StoragePort> result;
+static std::vector<IntentionPort>
+storageExpandedPorts(ArrayRef<IntentionPort> ports) {
+  std::vector<IntentionPort> result;
   for (auto &port : ports) {
     if (port.width <= 64) {
       result.push_back(port);
@@ -328,7 +326,7 @@ storageExpandedPorts(ArrayRef<StoragePort> ports) {
 }
 
 namespace circt::ExportCpp {
-bool fromJSON(const json::Value &value, StoragePort &port, json::Path path) {
+bool fromJSON(const json::Value &value, IntentionPort &port, json::Path path) {
   json::ObjectMapper map(value, path);
   int64_t width = 0;
   if (!map || !map.map("name", port.name) || !map.map("width", width))
@@ -346,14 +344,14 @@ bool fromJSON(const json::Value &value, StoragePort &port, json::Path path) {
 } // namespace circt::ExportCpp
 // Pin binding order is frontend metadata; positional DPI order is
 // backend-owned.
-static std::vector<StoragePort>
-orderCyclePorts(std::vector<StoragePort> ports) {
+static std::vector<IntentionPort>
+orderCyclePorts(std::vector<IntentionPort> ports) {
   const auto number = [](StringRef text) {
     uint64_t value = 0;
     return text.getAsInteger(10, value) ? std::numeric_limits<uint64_t>::max()
                                         : value;
   };
-  const auto key = [&](const StoragePort &port) {
+  const auto key = [&](const IntentionPort &port) {
     using Key = std::tuple<unsigned, uint64_t, unsigned, uint64_t, std::string>;
     StringRef name(port.name);
     if (name == "reset")
@@ -376,8 +374,9 @@ orderCyclePorts(std::vector<StoragePort> ports) {
   return ports;
 }
 
-static std::vector<StoragePort> storageCyclePorts(const StorageIR &storage) {
-  std::vector<StoragePort> ports{{"reset", 1}};
+static std::vector<IntentionPort>
+intentionCyclePorts(const IntentionIR &storage) {
+  std::vector<IntentionPort> ports{{"reset", 1}};
   unsigned index = 0;
   for (auto &op : storage.operations)
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
@@ -403,8 +402,8 @@ static std::vector<StoragePort> storageCyclePorts(const StorageIR &storage) {
   return orderCyclePorts(std::move(ports));
 }
 
-static bool parseStorageBridge(const json::Value &value, StorageBridge &bridge,
-                               json::Path path) {
+static bool parseIntentionBridge(const json::Value &value,
+                                 IntentionBridge &bridge, json::Path path) {
   json::ObjectMapper map(value, path);
   const auto id = [&](StringRef key, int64_t &out, bool optional = false) {
     auto *object = value.getAsObject();
@@ -433,7 +432,7 @@ static bool parseStorageBridge(const json::Value &value, StorageBridge &bridge,
          map.mapOptional("ports", bridge.ports) &&
          map.mapOptional("guards", bridge.guards);
 }
-static Error validateStorageBridgeRequest(StorageBridge &bridge) {
+static Error validateIntentionBridgeRequest(IntentionBridge &bridge) {
   auto positive = [](int64_t width) {
     return width > 0 && width <= std::numeric_limits<int>::max();
   };
@@ -471,7 +470,8 @@ static Error validateStorageBridgeRequest(StorageBridge &bridge) {
   return Error::success();
 }
 
-static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
+static Expected<IntentionBridge>
+prepareIntentionBridge(IntentionBridge bridge) {
   uint64_t total = 0;
   for (auto width : bridge.results)
     total += uint64_t(width) + 63;
@@ -491,13 +491,13 @@ static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
     name = "StorageCycleBridge_" + std::to_string(bridge.storage);
   }
   bridge.name = name;
-  bridge.packing = StorageResultPacking(
+  bridge.packing = IntentionResultPacking(
       std::vector<unsigned>(bridge.results.begin(), bridge.results.end()));
   auto add = [&](std::string name, unsigned width, bool output = false) {
     bridge.arguments.push_back(
         {std::move(name), width == 1 ? 1u : 64u, output});
   };
-  auto inputs = [&](ArrayRef<StoragePort> ports) {
+  auto inputs = [&](ArrayRef<IntentionPort> ports) {
     for (auto &port : storageExpandedPorts(ports)) {
       add(port.name, port.width);
       bridge.arguments.back().source = port.source;
@@ -506,7 +506,7 @@ static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
     }
   };
   if (bridge.kind == "read") {
-    bridge.symbol = storageSymbol("read", bridge.storage);
+    bridge.symbol = intentionSymbol("read", bridge.storage);
     add("index", 64);
     add("epoch", 1);
     if (bridge.width > 64)
@@ -515,7 +515,7 @@ static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
   } else {
     add("epoch", 1);
     if (bridge.kind == "batch") {
-      bridge.symbol = storageSymbol("read_batch", bridge.storage);
+      bridge.symbol = intentionSymbol("read_batch", bridge.storage);
       for (unsigned i = 0; i < bridge.count; ++i) {
         add("index_" + std::to_string(i), 64);
         for (unsigned j = 0; j < (bridge.width + 63) / 64; ++j)
@@ -523,7 +523,7 @@ static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
               true);
       }
     } else if (bridge.kind == "query") {
-      bridge.symbol = storageSymbol("query", bridge.storage) + "_" +
+      bridge.symbol = intentionSymbol("query", bridge.storage) + "_" +
                       std::to_string(bridge.op);
       bridge.ports.clear();
       for (unsigned i = 0; i < bridge.parameters.size(); ++i)
@@ -534,20 +534,20 @@ static Expected<StorageBridge> prepareStorageBridge(StorageBridge bridge) {
         add("word_" + std::to_string(i), 64, true);
       add("overflow", 1, true);
     } else {
-      bridge.symbol = storageSymbol("cycle", bridge.storage);
+      bridge.symbol = intentionSymbol("cycle", bridge.storage);
       inputs(bridge.ports);
     }
   }
   return bridge;
 }
-static Expected<json::Object> storageBridge(const json::Value &request) {
-  StorageBridge bridge;
+static Expected<json::Object> intentionBridge(const json::Value &request) {
+  IntentionBridge bridge;
   json::Path::Root path;
-  if (!parseStorageBridge(request, bridge, path))
+  if (!parseIntentionBridge(request, bridge, path))
     return path.getError();
-  if (auto error = validateStorageBridgeRequest(bridge))
+  if (auto error = validateIntentionBridgeRequest(bridge))
     return std::move(error);
-  auto prepared = prepareStorageBridge(std::move(bridge));
+  auto prepared = prepareIntentionBridge(std::move(bridge));
   if (!prepared)
     return prepared.takeError();
   auto &packing = prepared->packing;
@@ -555,10 +555,11 @@ static Expected<json::Object> storageBridge(const json::Value &request) {
   for (auto &field : packing.fields)
     fields.push_back(
         json::Object{{"width", field.width}, {"offset", field.offset}});
-  return json::Object{{"name", prepared->name},
-                      {"source", emitStorageBridge(*prepared, prepared->name)},
-                      {"words", packing.words},
-                      {"fields", std::move(fields)}};
+  return json::Object{
+      {"name", prepared->name},
+      {"source", emitIntentionBridge(*prepared, prepared->name)},
+      {"words", packing.words},
+      {"fields", std::move(fields)}};
 }
 mlir::LogicalResult
 circt::ExportCpp::exportCppStorageABI(StringRef input, raw_ostream &os,
@@ -566,19 +567,19 @@ circt::ExportCpp::exportCppStorageABI(StringRef input, raw_ostream &os,
   auto json = json::parse(input);
   if (!json)
     return emitError(UnknownLoc::get(&context), toString(json.takeError()));
-  auto bridge = storageBridge(*json);
+  auto bridge = intentionBridge(*json);
   if (!bridge)
     return emitError(UnknownLoc::get(&context), toString(bridge.takeError()));
   os << formatv("{0:2}", json::Value(std::move(*bridge)));
   return mlir::success();
 }
 
-static Expected<std::vector<StorageBridge>>
-prepareStorageInterfaces(const StorageIR &storage) {
-  std::vector<StorageBridge> requests;
+static Expected<std::vector<IntentionBridge>>
+prepareIntentionInterfaces(const IntentionIR &storage) {
+  std::vector<IntentionBridge> requests;
   unsigned reads = 0;
   for (auto &op : storage.operations) {
-    StorageBridge bridge;
+    IntentionBridge bridge;
     bridge.storage = storage.id;
     bridge.op = op.id;
     if (op.kind == "ReadOp") {
@@ -601,17 +602,17 @@ prepareStorageInterfaces(const StorageIR &storage) {
     requests.push_back(std::move(bridge));
   }
   if (reads) {
-    StorageBridge bridge;
+    IntentionBridge bridge;
     bridge.storage = storage.id;
     bridge.kind = "batch";
     bridge.count = reads;
     bridge.width = storage.entry.width;
     requests.push_back(std::move(bridge));
   }
-  StorageBridge cycle;
+  IntentionBridge cycle;
   cycle.storage = storage.id;
   cycle.kind = "cycle";
-  cycle.ports = storageCyclePorts(storage);
+  cycle.ports = intentionCyclePorts(storage);
   if (storage.initialized)
     cycle.guards.push_back("reset");
   unsigned write = 0;
@@ -623,7 +624,7 @@ prepareStorageInterfaces(const StorageIR &storage) {
       cycle.guards.push_back("function_guard_" + std::to_string(op.id));
   requests.push_back(std::move(cycle));
   for (auto &bridge : requests) {
-    auto prepared = prepareStorageBridge(std::move(bridge));
+    auto prepared = prepareIntentionBridge(std::move(bridge));
     if (!prepared)
       return prepared.takeError();
     bridge = std::move(*prepared);

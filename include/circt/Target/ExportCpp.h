@@ -23,19 +23,19 @@ namespace ExportCpp {
 /// Preserved Entry inputs also receive a callable using logical field access.
 mlir::LogicalResult exportCpp(mlir::ModuleOp module, llvm::raw_ostream &os);
 
-enum class StorageCompileKind { Function, Predicate };
-using StorageCompiler = llvm::function_ref<llvm::Expected<std::string>(
-    mlir::ModuleOp, StorageCompileKind)>;
-using StorageImporter =
+enum class IntentionCompileKind { Function, Predicate };
+using IntentionCompiler = llvm::function_ref<llvm::Expected<std::string>(
+    mlir::ModuleOp, IntentionCompileKind)>;
+using IntentionImporter =
     llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>(llvm::StringRef)>;
 
 /// Compile captured Storage programs into an artifact bundle, or prepare a
 /// logical bridge request wrapped in a "bridge" member through the same ABI.
 mlir::LogicalResult exportCppStorage(llvm::StringRef input,
                                      llvm::raw_ostream &os,
-                                     StorageCompiler compile,
+                                     IntentionCompiler compile,
                                      mlir::MLIRContext &context,
-                                     StorageImporter import);
+                                     IntentionImporter import);
 
 /// Compatibility entry point for standalone logical bridge requests.
 mlir::LogicalResult exportCppStorageABI(llvm::StringRef input,

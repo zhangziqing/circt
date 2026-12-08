@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#include "StorageAnalysis.h"
-#include "StorageIR.h"
+#include "IntentionAnalysis.h"
+#include "IntentionIR.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "llvm/ADT/STLExtras.h"
@@ -60,7 +60,7 @@ Value aggregateRoot(Value value) {
 } // namespace
 
 namespace {
-void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
+void analyzeFunction(firrtl::FModuleOp function, IntentionAnalysis &analysis,
                      unsigned &site, bool writeback, bool fieldWrite) {
   auto entry = function.getBodyBlock()->getArgument(0);
   unsigned bulk = site++;
@@ -113,8 +113,8 @@ void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
 }
 } // namespace
 
-FailureOr<ExportCpp::StorageAnalysis>
-ExportCpp::analyzeStorage(ModuleOp module) {
+FailureOr<ExportCpp::IntentionAnalysis>
+ExportCpp::analyzeIntention(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
   if (!llvm::hasSingleElement(circuits)) {
     module.emitError("C++ layout requires one Storage context circuit");
@@ -126,10 +126,10 @@ ExportCpp::analyzeStorage(ModuleOp module) {
     module.emitError("C++ layout requires a typed Entry input");
     return failure();
   }
-  StorageAnalysis analysis;
+  IntentionAnalysis analysis;
   auto first = *modules.begin();
   auto schema =
-      EntrySchema::get(first.getBodyBlock()->getArgument(0).getType());
+      EntryLayout::get(first.getBodyBlock()->getArgument(0).getType());
   analysis.name = first.getName().str();
   if (failed(schema)) {
     first.emitError(
@@ -155,8 +155,8 @@ ExportCpp::analyzeStorage(ModuleOp module) {
 }
 
 // Static costs describe IR sites rather than measured execution frequencies.
-int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group,
-                               const StorageAnalysis &analysis) {
+int64_t ExportCpp::intentionCost(llvm::ArrayRef<unsigned> group,
+                                 const IntentionAnalysis &analysis) {
   constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
@@ -183,7 +183,7 @@ int64_t ExportCpp::storageCost(llvm::ArrayRef<unsigned> group,
   return result;
 }
 
-PredicateAnalysis::PredicateAnalysis(Value entry, const EntrySchema &schema)
+PredicateAnalysis::PredicateAnalysis(Value entry, const EntryLayout &schema)
     : entry(entry) {
   for (const auto &field : schema.fields)
     if (field.width == 1)
@@ -248,14 +248,15 @@ void PredicateAnalysis::collect(Value value) {
       collect(operand);
 }
 
-FailureOr<StorageAnalysis> ExportCpp::analyzeStorage(const StorageIR &storage) {
-  StorageAnalysis analysis;
+FailureOr<IntentionAnalysis>
+ExportCpp::analyzeIntention(const IntentionIR &storage) {
+  IntentionAnalysis analysis;
   analysis.entry = storage.entry;
   analysis.name = "Storage_" + std::to_string(storage.id);
   analysis.accesses.resize(analysis.entry.fields.size());
   unsigned site = 0;
   auto mark = [&](StringRef path, bool write) {
-    auto field = storageMember(storage.entry, path);
+    auto field = intentionMember(storage.entry, path);
     unsigned at = site++;
     for (auto slice : analysis.entry.slices(field.offset, field.width)) {
       auto &access = analysis.accesses[slice.field];
