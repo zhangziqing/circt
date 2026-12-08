@@ -97,8 +97,8 @@ static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
     ports += ", output logic [63:0] word_" + n;
     locals += "  longint unsigned bits_" + n + ";\n";
     call += ", bits_" + n;
-    outputs += "      word_" + n + " = bits_" + n + ";\n";
-    zeros += "      word_" + n + " = 64'd0;\n";
+    outputs += "    word_" + n + " = bits_" + n + ";\n";
+    zeros += "    bits_" + n + " = 64'd0;\n";
   }
   if (bridge.overflow)
     ports += ", output bit overflow";
@@ -108,9 +108,10 @@ static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
          ");\n"
          "  import \"DPI-C\" function void " +
          symbol + "(" + svArguments(bridge.arguments) + ");\n" + locals +
-         "  always_comb begin\n    if (active) begin\n      " + symbol +
-         "(epoch" + call + ", overflow);\n" + outputs + "    end else begin\n" +
-         zeros + "      overflow = 0;\n    end\n  end\nendmodule\n";
+         "  always_comb begin\n" + zeros +
+         "    overflow = 0;\n    if (active) begin\n      " + symbol +
+         "(epoch" + call + ", overflow);\n    end\n" + outputs +
+         "  end\nendmodule\n";
 }
 static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
   const auto &symbol = bridge.symbol;
