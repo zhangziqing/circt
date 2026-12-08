@@ -398,11 +398,12 @@ public:
     if (order != ordinal)
       return reportInvalid(path.field("ordinal"),
                            "invalid Storage operation order");
-    if (version < 8 && (op.kind == "ReadFieldOp" ||
-                        op.kind == "UpdateFieldOp" ||
-                        op.kind == "ForeachFieldOp"))
-      return reportInvalid(path.field("$type"),
-                           "Storage field reads and callbacks require schema 8");
+    if (version < 8 &&
+        (op.kind == "ReadFieldOp" || op.kind == "UpdateFieldOp" ||
+         op.kind == "ForeachFieldOp"))
+      return reportInvalid(
+          path.field("$type"),
+          "Storage field reads and callbacks require schema 8");
     auto operand = [&](StringLiteral name, uint64_t &id) {
       auto *field = getField(value, name, path);
       if (!field || !parseIdField(*field, "value", id, path.field(name)))
@@ -451,8 +452,9 @@ public:
         if (auto *params = value.getAsObject()->get("params")) {
           auto *array = params->getAsArray();
           if (!array || !array->empty())
-            return reportInvalid(path.field("params"),
-                                 "Storage callback parameters require schema 7");
+            return reportInvalid(
+                path.field("params"),
+                "Storage callback parameters require schema 7");
         }
       if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp") {
         if (!operand("guard", op.guard))
