@@ -387,9 +387,11 @@ intentionCyclePorts(const IntentionIR &storage) {
     }
   for (auto &op : storage.operations) {
     auto suffix = std::to_string(op.id);
-    if (op.kind == "UpdateOp" || op.kind == "CamWriteOp")
+    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
+        op.kind == "CamWriteOp")
       ports.push_back({"function_guard_" + suffix, 1});
-    if (op.kind == "CamWriteOp" || op.kind == "UpdateOp") {
+    if (op.kind == "CamWriteOp" || op.kind == "UpdateOp" ||
+        op.kind == "UpdateFieldOp") {
       for (unsigned i = 0; i < op.parameters.size(); ++i)
         ports.push_back(
             {"function_parameter_" + suffix + "_" + std::to_string(i),
@@ -455,9 +457,14 @@ static Error validateIntentionBridgeRequest(IntentionBridge &bridge) {
                                "invalid Storage cycle guard");
   if (bridge.kind == "cycle")
     bridge.ports = orderCyclePorts(std::move(bridge.ports));
-  if (bridge.kind == "read" || bridge.kind == "batch") {
-    if (!positive(bridge.width) ||
-        (bridge.kind == "batch" && !positive(bridge.count)))
+  if (bridge.kind == "read" || bridge.kind == "read_field" ||
+      bridge.kind == "batch") {
+    if ((bridge.results.empty() && !positive(bridge.width)) ||
+        (bridge.kind != "batch" && !positive(bridge.width)) ||
+        (bridge.kind == "batch" &&
+         (!positive(bridge.count) ||
+          (!bridge.results.empty() &&
+           bridge.results.size() != unsigned(bridge.count)))))
       return createStringError(inconvertibleErrorCode(),
                                "invalid Storage read bridge");
   } else if (bridge.kind == "query" && !bridge.results.empty()) {
@@ -479,8 +486,9 @@ prepareIntentionBridge(IntentionBridge bridge) {
     return createStringError(inconvertibleErrorCode(),
                              "Storage result packing overflow");
   std::string name;
-  if (bridge.kind == "read" || bridge.kind == "batch") {
-    name = bridge.kind == "read"
+  if (bridge.kind == "read" || bridge.kind == "read_field" ||
+      bridge.kind == "batch") {
+    name = bridge.kind != "batch"
                ? "StorageReadBridge_" + std::to_string(bridge.storage) + "_" +
                      std::to_string(bridge.op)
                : "StorageReadBatchBridge_" + std::to_string(bridge.storage);
@@ -505,8 +513,10 @@ prepareIntentionBridge(IntentionBridge bridge) {
       bridge.arguments.back().bits = port.bits;
     }
   };
-  if (bridge.kind == "read") {
-    bridge.symbol = intentionSymbol("read", bridge.storage);
+  if (bridge.kind == "read" || bridge.kind == "read_field") {
+    bridge.symbol = intentionSymbol(bridge.kind, bridge.storage);
+    if (bridge.kind == "read_field")
+      bridge.symbol += "_" + std::to_string(bridge.op);
     add("index", 64);
     add("epoch", 1);
     if (bridge.width > 64)
@@ -518,7 +528,8 @@ prepareIntentionBridge(IntentionBridge bridge) {
       bridge.symbol = intentionSymbol("read_batch", bridge.storage);
       for (unsigned i = 0; i < bridge.count; ++i) {
         add("index_" + std::to_string(i), 64);
-        for (unsigned j = 0; j < (bridge.width + 63) / 64; ++j)
+        auto width = bridge.results.empty() ? bridge.width : bridge.results[i];
+        for (unsigned j = 0; j < (width + 63) / 64; ++j)
           add("value_" + std::to_string(i) + "_word_" + std::to_string(j), 64,
               true);
       }
@@ -577,19 +588,20 @@ circt::ExportCpp::exportCppStorageABI(StringRef input, raw_ostream &os,
 static Expected<std::vector<IntentionBridge>>
 prepareIntentionInterfaces(const IntentionIR &storage) {
   std::vector<IntentionBridge> requests;
-  unsigned reads = 0;
+  std::vector<int64_t> reads;
   for (auto &op : storage.operations) {
     IntentionBridge bridge;
     bridge.storage = storage.id;
     bridge.op = op.id;
-    if (op.kind == "ReadOp") {
-      if (reads == unsigned(std::numeric_limits<int>::max()))
+    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp") {
+      if (reads.size() == unsigned(std::numeric_limits<int>::max()))
         return createStringError(inconvertibleErrorCode(),
                                  "Storage read batch count overflow");
-      ++reads;
-      bridge.kind = "read";
-      bridge.width = storage.entry.width;
-    } else if (op.kind == "ForeachOp" || op.kind == "CamQueryOp") {
+      bridge.kind = op.kind == "ReadOp" ? "read" : "read_field";
+      bridge.width = intentionMember(storage.entry, op.path).width;
+      reads.push_back(bridge.width);
+    } else if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
+               op.kind == "CamQueryOp") {
       bridge.kind = "query";
       bridge.function = op.function;
       bridge.overflow = op.query == "ReadMatches";
@@ -601,12 +613,13 @@ prepareIntentionInterfaces(const IntentionIR &storage) {
       continue;
     requests.push_back(std::move(bridge));
   }
-  if (reads) {
+  if (!reads.empty()) {
     IntentionBridge bridge;
     bridge.storage = storage.id;
     bridge.kind = "batch";
-    bridge.count = reads;
+    bridge.count = reads.size();
     bridge.width = storage.entry.width;
+    bridge.results = std::move(reads);
     requests.push_back(std::move(bridge));
   }
   IntentionBridge cycle;
@@ -620,7 +633,8 @@ prepareIntentionInterfaces(const IntentionIR &storage) {
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp")
       cycle.guards.push_back("guard_" + std::to_string(write++));
   for (auto &op : storage.operations)
-    if (op.kind == "UpdateOp" || op.kind == "CamWriteOp")
+    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
+        op.kind == "CamWriteOp")
       cycle.guards.push_back("function_guard_" + std::to_string(op.id));
   requests.push_back(std::move(cycle));
   for (auto &bridge : requests) {

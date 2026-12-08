@@ -61,7 +61,8 @@ Value aggregateRoot(Value value) {
 
 namespace {
 void analyzeFunction(firrtl::FModuleOp function, IntentionAnalysis &analysis,
-                     unsigned &site, bool writeback, bool fieldWrite) {
+                     unsigned &site, bool writeback, bool fieldWrite,
+                     unsigned inputOffset = 0) {
   auto entry = function.getBodyBlock()->getArgument(0);
   unsigned bulk = site++;
   function.walk([&](Operation *op) {
@@ -70,6 +71,7 @@ void analyzeFunction(firrtl::FModuleOp function, IntentionAnalysis &analysis,
                     unsigned at) {
       if (!range)
         return;
+      range->first += inputOffset;
       for (auto field : llvm::enumerate(analysis.entry.fields))
         if (field.value().offset < range->first + range->second &&
             range->first < field.value().offset + field.value().width) {
@@ -96,9 +98,11 @@ void analyzeFunction(firrtl::FModuleOp function, IntentionAnalysis &analysis,
     auto name = op->getName().getStringRef();
     if (name == "firrtl.subaccess") {
       auto range = selection(op->getOperand(0), entry);
+      if (!range)
+        range = selection(entry, entry);
+      range->first += inputOffset;
       for (auto field : llvm::enumerate(analysis.entry.fields))
-        if (!range ||
-            (field.value().offset < range->first + range->second &&
+        if ((field.value().offset < range->first + range->second &&
              range->first < field.value().offset + field.value().width))
           analysis.accesses[field.index()].uncertain = true;
     }
@@ -264,24 +268,40 @@ ExportCpp::analyzeIntention(const IntentionIR &storage) {
     }
   };
   for (auto &op : storage.operations) {
-    if (op.kind == "ReadOp")
-      mark("", false);
+    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
+      mark(op.path, false);
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
         op.kind == "CamWriteOp")
       mark(op.path, true);
-    if (op.kind == "UpdateOp")
-      mark("", true);
+    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp")
+      mark(op.path, true);
   }
   for (auto &reset : storage.resets)
     mark(reset.field.path, true);
   for (auto &function : storage.functions) {
     auto circuit = *(*function.ir).getOps<firrtl::CircuitOp>().begin();
     auto module = *circuit.getOps<firrtl::FModuleOp>().begin();
-    if (!module.getNumPorts() || module.getPortType(0) != analysis.entry.type) {
-      module.emitError("Storage functions must share one Entry type");
-      return failure();
+    std::set<unsigned> offsets;
+    for (auto &op : storage.operations) {
+      if (op.kind == "ReadOp" || op.kind == "ReadFieldOp" ||
+          op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
+          op.function != function.id)
+        continue;
+      auto field = intentionMember(
+          storage.entry,
+          op.kind == "UpdateFieldOp" || op.kind == "ForeachFieldOp" ? op.path
+                                                                    : "");
+      offsets.insert(field.offset);
     }
-    analyzeFunction(module, analysis, site, false, false);
+    if (offsets.empty()) {
+      if (module.getPortType(0) != analysis.entry.type) {
+        module.emitError("unused Storage function must accept the Entry type");
+        return failure();
+      }
+      offsets.insert(0);
+    }
+    for (unsigned offset : offsets)
+      analyzeFunction(module, analysis, site, false, false, offset);
   }
   return analysis;
 }

@@ -408,12 +408,21 @@ public:
       auto *field = getField(value, name, path);
       return field && parseOperands(*field, ids, wrapped, path.field(name));
     };
-    if (op.kind == "ReadOp") {
+    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp") {
       uint64_t result = 0;
       if (!operand("index", op.index) ||
           !parseIdField(value, "result", result, path))
         return false;
       op.results.push_back(result);
+      if (op.kind == "ReadFieldOp") {
+        auto *selection = getField(value, "fieldPath", path);
+        if (!selection ||
+            !parseFieldPath(*selection, op.path, path.field("fieldPath")))
+          return false;
+        if (op.path.empty())
+          return reportInvalid(path.field("fieldPath"),
+                               "Storage field read must select a member");
+      }
     } else if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
       if (!operand("guard", op.guard) || !operand("index", op.index) ||
           !operand("value", op.value))
@@ -424,14 +433,26 @@ public:
             !parseFieldPath(*selection, op.path, path.field("fieldPath")))
           return false;
       }
-    } else if (op.kind == "UpdateOp" || op.kind == "ForeachOp") {
+    } else if (op.kind == "UpdateOp" || op.kind == "ForeachOp" ||
+               op.kind == "UpdateFieldOp" || op.kind == "ForeachFieldOp") {
       if (!parseIdField(value, "transform", op.function, path))
         return false;
       if (version >= 7 && !operands("params", op.parameters, true))
         return false;
-      if (op.kind == "UpdateOp" ? !operand("guard", op.guard)
-                                : !operands("results", op.results, false))
+      if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp") {
+        if (!operand("guard", op.guard))
+          return false;
+      } else if (!operands("results", op.results, false))
         return false;
+      if (op.kind == "UpdateFieldOp" || op.kind == "ForeachFieldOp") {
+        auto *selection = getField(value, "fieldPath", path);
+        if (!selection ||
+            !parseFieldPath(*selection, op.path, path.field("fieldPath")))
+          return false;
+        if (op.path.empty())
+          return reportInvalid(path.field("fieldPath"),
+                               "Storage field callback must select a member");
+      }
     } else if (op.kind == "CamQueryOp" || op.kind == "CamWriteOp") {
       if (!parseIdField(value, "predicate", op.function, path) ||
           !operands("params", op.parameters, true))
@@ -478,14 +499,15 @@ public:
     auto resultsPath = path.field("results");
     for (auto result : llvm::enumerate(op.results))
       if (!storage.values.count(result.value())) {
-        if (op.kind == "ReadOp")
+        if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
           return reportInvalid(path.field("result"),
                                "unresolved Storage result");
         return reportInvalid(resultsPath.index(result.index()),
                              "unresolved Storage result");
       }
-    if (op.kind != "ReadOp" && op.kind != "WriteOp" &&
-        op.kind != "WriteFieldOp" && !functions.count(op.function))
+    if (op.kind != "ReadOp" && op.kind != "ReadFieldOp" &&
+        op.kind != "WriteOp" && op.kind != "WriteFieldOp" &&
+        !functions.count(op.function))
       return reportInvalid(path, "unresolved Storage function");
     if (!op.path.empty() && !storage.entry.member(op.path))
       return reportInvalid(path.field("fieldPath"),
@@ -500,7 +522,7 @@ public:
         !map.map("entries", entries) ||
         !parseIdField(value, "id", result.id, path))
       return false;
-    if (version != 6 && version != 7)
+    if (version != 6 && version != 7 && version != 8)
       return reportInvalid(path.field("schemaVersion"),
                            "unsupported Storage descriptor schema");
     if (entries <= 0 || entries > std::numeric_limits<int>::max())
@@ -536,9 +558,15 @@ public:
       if (!result.values.emplace(id, std::move(schema)).second)
         return reportInvalid(valuePath.field("id"), "duplicate Storage value");
     }
-    auto *functions = getArrayField(value, "functions", path);
+    // The frontend omits the default empty function list for read/write models.
+    json::Value emptyFunctions = json::Array{};
+    const auto *functionValue = value.getAsObject()->get("functions");
+    if (!functionValue)
+      functionValue = &emptyFunctions;
+    auto *functions = functionValue->getAsArray();
     if (!functions)
-      return false;
+      return reportInvalid(path.field("functions"),
+                           "expected Storage descriptor array");
     llvm::DenseSet<uint64_t> functionIds;
     auto functionsPath = path.field("functions");
     for (auto function : llvm::enumerate(*functions)) {
@@ -590,11 +618,12 @@ public:
                              "Storage index must fit an unsigned word");
       return true;
     };
-    if (op.kind == "ReadOp") {
+    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp") {
       if (!index())
         return false;
       if (op.results.size() != 1 ||
-          valueType(op.results.front()).type != storage.entry.type)
+          valueType(op.results.front()).type !=
+              intentionMember(storage.entry, op.path).type)
         return reportInvalid(path.field("result"),
                              "invalid Storage read result");
       return true;
@@ -612,9 +641,12 @@ public:
         *llvm::find_if(storage.functions, [&](const auto &function) {
           return function.id == op.function;
         });
+    bool fieldCallback =
+        op.kind == "UpdateFieldOp" || op.kind == "ForeachFieldOp";
+    auto inputType =
+        intentionMember(storage.entry, fieldCallback ? op.path : "").type;
     if (function.inputs.size() != op.parameters.size() + 1 ||
-        function.inputs.empty() ||
-        function.inputs.front().type != storage.entry.type)
+        function.inputs.empty() || function.inputs.front().type != inputType)
       return reportInvalid(path, "invalid Storage callback signature");
     auto paramsPath = path.field("params");
     for (auto parameter : llvm::enumerate(op.parameters))
@@ -622,10 +654,10 @@ public:
           valueType(parameter.value()).type)
         return reportInvalid(paramsPath.index(parameter.index()),
                              "invalid Storage callback parameter");
-    if (op.kind == "UpdateOp") {
+    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp") {
       if (!guard())
         return false;
-      if (function.output.type != storage.entry.type)
+      if (function.output.type != inputType)
         return reportInvalid(path, "invalid Storage update result");
       return true;
     }
@@ -651,6 +683,10 @@ public:
     if (op.results.size() != count)
       return reportInvalid(resultsPath, "invalid Storage query result count");
     for (auto result : llvm::enumerate(op.results)) {
+      if (op.kind == "ForeachFieldOp" &&
+          valueType(result.value()).type != function.output.type)
+        return reportInvalid(resultsPath.index(result.index()),
+                             "invalid Storage field callback result type");
       auto expected = function.output.width;
       if (op.kind == "CamQueryOp") {
         if (op.query == "ReadMatches")
