@@ -273,6 +273,9 @@ public:
       return reportInvalid(path.field("chirrtl"),
                            "Storage callback requires one module");
     auto function = *modules.begin();
+    if (callback.inputs.empty())
+      return reportInvalid(path.field("inputs"),
+                           "Storage callback requires an Entry input");
     if (function.getName() != callback.module ||
         function.getNumPorts() != callback.inputs.size() + 1)
       return reportInvalid(path, "invalid captured Storage ports");
