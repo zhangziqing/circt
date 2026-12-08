@@ -1,5 +1,14 @@
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  ${CIRCT_SOURCE_DIR}/include/circt/Target/CppRuntime/Bits.h)
+file(READ ${CIRCT_SOURCE_DIR}/include/circt/Target/CppRuntime/Bits.h CPP_RUNTIME)
+configure_file(Runtime.inc.in Runtime.inc @ONLY)
+
 add_circt_translation_library(CIRCTExportCpp
+  Export.cpp
   FunctionEmitter.cpp
+  StorageAnalysis.cpp
+  StorageLayout.cpp
+  StorageEmitter.cpp
   Predicate.cpp
   Entry.cpp
 
@@ -14,3 +23,4 @@ add_circt_translation_library(CIRCTExportCpp
   MLIRTranslateLib
   MLIRTransforms
 )
+target_include_directories(CIRCTExportCpp PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
