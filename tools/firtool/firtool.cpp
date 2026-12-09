@@ -370,7 +370,7 @@ importIntentionCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
   source.AddNewSourceBuffer(
       MemoryBuffer::getMemBufferCopy(input, "storage.fir"), SMLoc());
   auto timer = ts.nest("Storage circuit");
-  firrtl::FIRParserOptions parser;
+  firrtl::FIRParserOptions parser{};
   parser.infoLocatorHandling = infoLocHandling;
   parser.scalarizePublicModules = scalarizePublicModules;
   parser.scalarizeExtModules = scalarizeExtModules;

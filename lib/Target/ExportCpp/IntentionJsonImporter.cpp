@@ -273,6 +273,9 @@ public:
       return reportInvalid(path.field("chirrtl"),
                            "Storage callback requires one module");
     auto function = *modules.begin();
+    if (callback.inputs.empty())
+      return reportInvalid(path.field("inputs"),
+                           "Storage callback requires an Entry input");
     if (function.getName() != callback.module ||
         function.getNumPorts() != callback.inputs.size() + 1)
       return reportInvalid(path, "invalid captured Storage ports");
@@ -395,6 +398,12 @@ public:
     if (order != ordinal)
       return reportInvalid(path.field("ordinal"),
                            "invalid Storage operation order");
+    if (version < 8 &&
+        (op.kind == "ReadFieldOp" || op.kind == "UpdateFieldOp" ||
+         op.kind == "ForeachFieldOp"))
+      return reportInvalid(
+          path.field("$type"),
+          "Storage field reads and callbacks require schema 8");
     auto operand = [&](StringLiteral name, uint64_t &id) {
       auto *field = getField(value, name, path);
       if (!field || !parseIdField(*field, "value", id, path.field(name)))
@@ -439,6 +448,14 @@ public:
         return false;
       if (version >= 7 && !operands("params", op.parameters, true))
         return false;
+      if (version < 7)
+        if (auto *params = value.getAsObject()->get("params")) {
+          auto *array = params->getAsArray();
+          if (!array || !array->empty())
+            return reportInvalid(
+                path.field("params"),
+                "Storage callback parameters require schema 7");
+        }
       if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp") {
         if (!operand("guard", op.guard))
           return false;
