@@ -205,14 +205,15 @@ static cl::opt<bool>
                  cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool>
     cppIntention("cpp-storage",
-                 cl::desc("Compile captured Intention dialect Storage contracts"),
-                 cl::init(false), cl::cat(mainCategory));
+    cl::desc("Compile captured Intention dialect Storage contracts"),
+    cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool>
     cppIntentionABI("cpp-storage-abi",
-                    cl::desc("Compile a Storage bridge expressed in the Intention dialect"),
-                    cl::init(false), cl::cat(mainCategory));
+    cl::desc("Compile a Storage bridge expressed in the Intention dialect"),
+    cl::init(false), cl::cat(mainCategory));
 static cl::opt<std::string> cppIntentionDirectory(
-    "cpp-storage-dir", cl::desc("Output directory for Intention compilation artifacts"),
+    "cpp-storage-dir",
+    cl::desc("Output directory for Intention compilation artifacts"),
     cl::init(""), cl::cat(mainCategory));
 static cl::opt<bool> cppIntentionLayout(
     "cpp-storage-layout",
@@ -415,16 +416,20 @@ static LogicalResult processBuffer(
   if (cppIntention || cppIntentionABI) {
     if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout ||
         (cppIntention && cppIntentionABI))
-      return emitError(UnknownLoc::get(&context),
+      return emitError(
+          UnknownLoc::get(&context),
           "Storage compilation requires --emit-cpp without other C++ modes");
     auto module = parseSourceFile<ModuleOp>(sourceMgr, &context);
     if (!module)
       return failure();
-    return ExportCpp::exportCppStorage(*module, cppIntentionDirectory,
-        sys::path::parent_path(inputFilename),
+    return ExportCpp::exportCppStorage(
+        *module, cppIntentionDirectory, sys::path::parent_path(inputFilename),
         [&](ModuleOp callback, ExportCpp::IntentionCompileKind kind) {
           return compileIntentionCircuit(callback, firtoolOptions, ts, kind);
-        }, [&](StringRef input) { return importIntentionCircuit(context, ts, input); });
+        },
+        [&](StringRef input) {
+          return importIntentionCircuit(context, ts, input);
+        });
   }
 
   // Add the annotation file if one was explicitly specified.

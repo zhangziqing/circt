@@ -4,6 +4,7 @@
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/MathExtras.h"
 #include <limits>
 using namespace circt;
@@ -22,7 +23,8 @@ static bool logicalType(Type type) {
       return false;
     for (auto field : bundle.getElements())
       if (field.isFlip || field.name.getValue().empty() ||
-          !names.insert(field.name.getValue()).second || !logicalType(field.type))
+          !names.insert(field.name.getValue()).second ||
+          !logicalType(field.type))
         return false;
   } else if (auto vector = dyn_cast<firrtl::FVectorType>(type)) {
     if (!vector.getNumElements() || !logicalType(vector.getElementType()))
@@ -44,13 +46,18 @@ static bool signalBinding(Attribute attr, Type type) {
   auto source = signal.getAs<TypeAttr>("type");
   return target && !target.getValue().empty() && source &&
          logicalType(source.getValue()) &&
-         (source.getValue() == type || source.getValue() ==
-             firrtl::UIntType::get(type.getContext(), width(type)));
+         (source.getValue() == type ||
+          source.getValue() ==
+              firrtl::UIntType::get(type.getContext(), width(type)));
 }
 static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
   auto entry = storage.getEntry();
-  auto selected = getFieldType(entry, op.getAttrOfType<ArrayAttr>("field_path"));
-  if (!selected)
+  auto selected =
+      getFieldType(entry, op.getAttrOfType<ArrayAttr>("field_path"));
+  auto path = op.getAttrOfType<ArrayAttr>("field_path");
+  if (!selected ||
+      (isa<ReadFieldOp, WriteFieldOp, UpdateFieldOp, ForeachFieldOp>(op) &&
+       (!path || path.empty())))
     return op.emitOpError("invalid Storage field selection");
   auto u1 = firrtl::UIntType::get(op.getContext(), 1);
   auto operands = op.getOperands();
@@ -65,7 +72,8 @@ static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
       return failure();
   if (isa<ReadOp, ReadFieldOp, WriteOp, WriteFieldOp>(op)) {
     auto index = dyn_cast<firrtl::UIntType>(operands.front().getType());
-    if (!index || index.getWidthOrSentinel() < 1 || index.getWidthOrSentinel() > 64)
+    if (!index || index.getWidthOrSentinel() < 1 ||
+        index.getWidthOrSentinel() > 64)
       return op.emitOpError("Storage index must fit an unsigned word");
     if (isa<ReadOp, ReadFieldOp>(op)) {
       if (op.getResult(0).getType() != selected)
@@ -77,7 +85,8 @@ static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
   }
   auto callee = op.getAttrOfType<FlatSymbolRefAttr>("callee");
   auto function = callee ? dyn_cast_or_null<FunctionOp>(
-      SymbolTable::lookupSymbolIn(storage, callee)) : FunctionOp();
+                               SymbolTable::lookupSymbolIn(storage, callee))
+                         : FunctionOp();
   if (!function)
     return op.emitOpError("unresolved Storage function");
   if (auto query = dyn_cast<CamQueryOp>(op))
@@ -91,9 +100,11 @@ static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
   }
   auto inputs = function.getInputs();
   if (inputs.size() != operands.size() + 1 ||
-      cast<TypeAttr>(inputs[0]).getValue() != (fieldCallback ? selected : entry))
+      cast<TypeAttr>(inputs[0]).getValue() !=
+          (fieldCallback ? selected : entry))
     return op.emitOpError("invalid Storage callback signature");
-  for (auto [input, operand] : llvm::zip(inputs.getValue().drop_front(), operands))
+  for (auto [input, operand] :
+       llvm::zip(inputs.getValue().drop_front(), operands))
     if (cast<TypeAttr>(input).getValue() != operand.getType())
       return op.emitOpError("invalid Storage callback parameter");
   if (isa<UpdateOp, UpdateFieldOp>(op)) {
@@ -109,6 +120,8 @@ static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
     if (function.getOutput() != u1)
       return op.emitOpError("invalid Storage predicate result");
     auto kind = query.getQuery();
+    if (query.getHasEnable() && kind != "AnyMatch" && kind != "HitVector")
+      return op.emitOpError("explicit enable requires a mask or scalar query");
     if (kind == "AnyMatch")
       count = 1;
     else if (kind == "ReadMatches") {
@@ -127,8 +140,10 @@ static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
       if (query.getQuery() == "ReadMatches")
         expected = result.index() % 2 ? Type(u1) : entry;
       else
-        expected = firrtl::UIntType::get(op.getContext(),
-            query.getQuery() == "HitIndices" ? llvm::Log2_64(storage.getEntries()) + 1 : 1);
+        expected = firrtl::UIntType::get(
+            op.getContext(), query.getQuery() == "HitIndices"
+                                 ? llvm::Log2_64(storage.getEntries()) + 1
+                                 : 1);
     }
     if (result.value().getType() != expected)
       return op.emitOpError("invalid Storage query result type");
@@ -168,8 +183,10 @@ Type circt::intention::getFieldType(Type type, ArrayAttr path) {
 LogicalResult StorageOp::verifyRegions() {
   auto u1 = firrtl::UIntType::get(getContext(), 1);
   if (getIdAttr().getInt() < 0 || getEntriesAttr().getInt() <= 0 ||
-      getEntries() > unsigned(std::numeric_limits<int>::max()) || !logicalType(getEntry()))
-    return emitOpError("requires a nonnegative identity, positive capacity and known passive entry type");
+      getEntries() > unsigned(std::numeric_limits<int>::max()) ||
+      !logicalType(getEntry()))
+    return emitOpError("requires a nonnegative identity, positive capacity and "
+                       "known passive entry type");
   if (getPacking() != "chisel-asUInt-lsb-first-v1")
     return emitOpError("requires chisel-asUInt-lsb-first-v1 packing");
   if (!getSynchronous() || !getActiveHigh())
@@ -190,8 +207,8 @@ LogicalResult StorageOp::verifyRegions() {
       auto path = field ? field.getAs<ArrayAttr>("path") : ArrayAttr();
       auto bits = field ? field.getAs<IntegerAttr>("value") : IntegerAttr();
       auto type = path ? getFieldType(getEntry(), path) : Type();
-      if (!type || !isa<firrtl::IntType>(type) || !paths.insert(path).second || !bits ||
-          bits.getValue().getActiveBits() > uint64_t(width(type)))
+      if (!type || !isa<firrtl::IntType>(type) || !paths.insert(path).second ||
+          !bits || bits.getValue().getActiveBits() > uint64_t(width(type)))
         return emitOpError("invalid Storage reset field or value");
     }
   }
@@ -211,19 +228,25 @@ LogicalResult StorageOp::verifyRegions() {
         return op.emitOpError("duplicate Storage value identity");
       continue;
     }
-    if (!isa<ReadOp, ReadFieldOp, WriteOp, WriteFieldOp, UpdateOp, UpdateFieldOp,
-             ForeachOp, ForeachFieldOp, CamWriteOp, CamQueryOp>(op))
-      return op.emitOpError("unsupported operation in captured Storage contract");
+    if (!isa<ReadOp, ReadFieldOp, WriteOp, WriteFieldOp, UpdateOp,
+             UpdateFieldOp, ForeachOp, ForeachFieldOp, CamWriteOp, CamQueryOp>(
+            op))
+      return op.emitOpError(
+          "unsupported operation in captured Storage contract");
     auto order = op.getAttrOfType<IntegerAttr>("ordinal");
-    if (!order || order.getInt() != ordinal++ || !operations.insert(id.getInt()).second)
+    if (!order || order.getInt() != ordinal++ ||
+        !operations.insert(id.getInt()).second)
       return op.emitOpError("invalid Storage operation order");
     auto ids = op.getAttrOfType<DenseI64ArrayAttr>("result_ids");
     auto signals = op.getAttrOfType<ArrayAttr>("result_signals");
     if (op.getNumResults()) {
-      if (!ids || !signals || ids.size() != op.getNumResults() || signals.size() != size_t(ids.size()))
+      if (!ids || !signals || ids.size() != op.getNumResults() ||
+          signals.size() != size_t(ids.size()))
         return op.emitOpError("invalid Storage result bindings");
-      for (auto [result, resultId, signal] : llvm::zip(op.getResults(), ids.asArrayRef(), signals))
-        if (!logicalType(result.getType()) || resultId < 0 || !values.insert(resultId).second ||
+      for (auto [result, resultId, signal] :
+           llvm::zip(op.getResults(), ids.asArrayRef(), signals))
+        if (!logicalType(result.getType()) || resultId < 0 ||
+            !values.insert(resultId).second ||
             !signalBinding(signal, result.getType()))
           return op.emitOpError("invalid or multiply defined Storage result");
     }
@@ -237,15 +260,26 @@ LogicalResult StorageOp::verifyRegions() {
   return success();
 }
 LogicalResult FunctionOp::verifyRegions() {
-  if (getIdAttr().getInt() < 0 || getInputs().empty() || !logicalType(getOutput()))
+  auto name = getModuleName();
+  if (name.empty() || (!llvm::isAlpha(name.front()) && name.front() != '_') ||
+      !llvm::all_of(name, [](char c) { return llvm::isAlnum(c) || c == '_'; }))
+    return emitOpError("invalid Storage function module identifier");
+  if (getIdAttr().getInt() < 0 || getInputs().empty() ||
+      !logicalType(getOutput()))
     return emitOpError("requires a typed callback signature");
   for (auto input : getInputs()) {
     auto type = dyn_cast<TypeAttr>(input);
     if (!type || !logicalType(type.getValue()))
       return emitOpError("requires known passive callback input types");
   }
+  if (getSourceFile() &&
+      (getSourceFile()->empty() || !getBody().front().empty()))
+    return emitOpError(
+        "source_file requires a nonempty path and an external callback body");
   if (getBody().front().empty())
-    return getSourceFile() ? success() : emitOpError("requires a FIRRTL body or source_file");
+    return getSourceFile()
+               ? success()
+               : emitOpError("requires a FIRRTL body or source_file");
   auto circuits = getBody().front().getOps<firrtl::CircuitOp>();
   if (!llvm::hasSingleElement(circuits))
     return emitOpError("requires exactly one FIRRTL circuit");
@@ -255,24 +289,30 @@ LogicalResult FunctionOp::verifyRegions() {
   if (!llvm::hasSingleElement(modules))
     return emitOpError("requires exactly one FIRRTL callback module");
   auto module = *modules.begin();
-  if (module.getName() != getModuleName() || module.getNumPorts() != getInputs().size() + 1)
+  if (module.getName() != getModuleName() ||
+      module.getNumPorts() != getInputs().size() + 1)
     return emitOpError("invalid captured Storage ports");
   for (auto input : llvm::enumerate(getInputs())) {
     auto type = cast<TypeAttr>(input.value()).getValue();
     auto actual = module.getPortType(input.index());
     if (module.getPortDirection(input.index()) != firrtl::Direction::In ||
-        (actual != type && (input.index() == 0 || actual != firrtl::UIntType::get(getContext(), width(type)))))
+        (actual != type &&
+         (input.index() == 0 ||
+          actual != firrtl::UIntType::get(getContext(), width(type)))))
       return emitOpError("invalid captured Storage input");
   }
   unsigned output = getInputs().size();
   if (module.getPortDirection(output) != firrtl::Direction::Out ||
-      (module.getPortType(output) != getOutput() && module.getPortType(output) != firrtl::UIntType::get(getContext(), width(getOutput()))))
+      (module.getPortType(output) != getOutput() &&
+       module.getPortType(output) !=
+           firrtl::UIntType::get(getContext(), width(getOutput()))))
     return emitOpError("invalid captured Storage output");
   return success();
 }
 LogicalResult SignalOp::verify() {
   if (getIdAttr().getInt() < 0 || !logicalType(getValue().getType()))
-    return emitOpError("requires a nonnegative value identity and logical type");
+    return emitOpError(
+        "requires a nonnegative value identity and logical type");
   if (!signalBinding(getSignal(), getValue().getType()))
     return emitOpError("requires the original typed signal binding");
   return success();

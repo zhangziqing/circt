@@ -4,14 +4,14 @@
 #include "IntentionIR.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
-#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Builders.h"
-#include "llvm/Support/FileSystem.h"
-#include "llvm/Support/Path.h"
-#include "llvm/Support/ToolOutputFile.h"
+#include "mlir/IR/Diagnostics.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/ToolOutputFile.h"
 #include <limits>
 #include <set>
 #include <tuple>
@@ -21,7 +21,8 @@ using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
 
-static Expected<IntentionBridge> readIntentionBridge(intention::BridgeOp request);
+static Expected<IntentionBridge>
+readIntentionBridge(intention::BridgeOp request);
 static Expected<std::vector<IntentionBridge>>
 prepareIntentionInterfaces(const IntentionIR &storage);
 
@@ -206,8 +207,8 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
                        planPhysicalLayout(*analysis), os);
 }
 
-static Expected<std::map<std::string, std::string>> compileIntentionIR(ArrayRef<IntentionIR> models,
-                                                 IntentionCompiler compile) {
+static Expected<std::map<std::string, std::string>>
+compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile) {
   std::map<std::string, std::string> files;
   std::map<uint64_t, const IntentionFunction *> functions;
   std::set<uint64_t> predicates;
@@ -246,7 +247,6 @@ static Expected<std::map<std::string, std::string>> compileIntentionIR(ArrayRef<
       return source.takeError();
     auto path = "storage_functions/function_" + std::to_string(f.id) + ".hpp";
     files[path] = std::move(*source);
-
   }
   if (!functions.empty())
     files["storage_functions.hpp"] =
@@ -267,7 +267,8 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(
   std::map<std::string, std::string> files;
   auto bridges = module.getOps<intention::BridgeOp>();
   if (!bridges.empty()) {
-    if (!llvm::hasSingleElement(bridges) || module.getBody()->getOperations().size() != 1)
+    if (!llvm::hasSingleElement(bridges) ||
+        module.getBody()->getOperations().size() != 1)
       return module.emitError("a bridge request must be the only operation");
     auto request = *bridges.begin();
     auto bridge = readIntentionBridge(request);
@@ -284,13 +285,14 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(
     }
     request->setAttr("field_widths", builder.getDenseI64ArrayAttr(widths));
     request->setAttr("field_offsets", builder.getDenseI64ArrayAttr(offsets));
-    request->setAttrs(builder.getDictionaryAttr({
-        builder.getNamedAttr("kind", request.getKindAttr()),
-        builder.getNamedAttr("storage", request.getStorageAttr()),
-        builder.getNamedAttr("name", request->getAttr("name")),
-        builder.getNamedAttr("words", request->getAttr("words")),
-        builder.getNamedAttr("field_widths", request->getAttr("field_widths")),
-        builder.getNamedAttr("field_offsets", request->getAttr("field_offsets"))}));
+    request->setAttrs(builder.getDictionaryAttr(
+        {builder.getNamedAttr("kind", request.getKindAttr()),
+         builder.getNamedAttr("storage", request.getStorageAttr()),
+         builder.getNamedAttr("name", request->getAttr("name")),
+         builder.getNamedAttr("words", request->getAttr("words")),
+         builder.getNamedAttr("field_widths", request->getAttr("field_widths")),
+         builder.getNamedAttr("field_offsets",
+                              request->getAttr("field_offsets"))}));
     raw_string_ostream stream(files["bridge.mlir"]);
     module.print(stream, OpPrintingFlags().enableDebugInfo());
   } else {
@@ -314,11 +316,13 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(
     SmallString<256> path(directory);
     sys::path::append(path, name);
     if (auto error = sys::fs::create_directories(sys::path::parent_path(path)))
-      return module.emitError("cannot create artifact directory: ") << error.message();
+      return module.emitError("cannot create artifact directory: ")
+             << error.message();
     std::error_code error;
     ToolOutputFile output(path, error, sys::fs::OF_Text);
     if (error)
-      return module.emitError("cannot write artifact: ") << path << ": " << error.message();
+      return module.emitError("cannot write artifact: ")
+             << path << ": " << error.message();
     output.os() << source;
     output.os().flush();
     if (output.os().has_error())
@@ -539,7 +543,8 @@ prepareIntentionBridge(IntentionBridge bridge) {
   }
   return bridge;
 }
-static Expected<IntentionBridge> readIntentionBridge(intention::BridgeOp request) {
+static Expected<IntentionBridge>
+readIntentionBridge(intention::BridgeOp request) {
   IntentionBridge bridge;
   bridge.kind = request.getKind().str();
   bridge.storage = request.getStorageAttr().getInt();
@@ -563,38 +568,48 @@ static Expected<IntentionBridge> readIntentionBridge(intention::BridgeOp request
   };
   if (!integer("op", bridge.op) || !integer("function", bridge.function) ||
       !integer("width", bridge.width) || !integer("count", bridge.count) ||
-      !array("parameters", bridge.parameters) || !array("results", bridge.results))
-    return createStringError(inconvertibleErrorCode(), "invalid Storage bridge integer attributes");
+      !array("parameters", bridge.parameters) ||
+      !array("results", bridge.results))
+    return createStringError(inconvertibleErrorCode(),
+                             "invalid Storage bridge integer attributes");
   if (auto attr = request->getAttr("overflow")) {
     auto flag = dyn_cast<BoolAttr>(attr);
     if (!flag)
-      return createStringError(inconvertibleErrorCode(), "invalid Storage overflow flag");
+      return createStringError(inconvertibleErrorCode(),
+                               "invalid Storage overflow flag");
     bridge.overflow = flag.getValue();
   }
   if (auto attr = request->getAttr("ports")) {
     auto ports = dyn_cast<ArrayAttr>(attr);
     if (!ports)
-      return createStringError(inconvertibleErrorCode(), "expected Storage bridge port array");
+      return createStringError(inconvertibleErrorCode(),
+                               "expected Storage bridge port array");
     for (auto item : ports) {
       auto port = dyn_cast<DictionaryAttr>(item);
       auto name = port ? port.getAs<StringAttr>("name") : StringAttr();
       auto width = port ? port.getAs<IntegerAttr>("width") : IntegerAttr();
-      if (!name || name.getValue().empty() || !width || width.getInt() <= 0 ||
+      if (!name || name.getValue().empty() || !width ||
+          !width.getValue().isSignedIntN(64) || width.getInt() <= 0 ||
           width.getInt() > std::numeric_limits<int>::max() ||
-          (!isAlpha(name.getValue().front()) && name.getValue().front() != '_') ||
-          !llvm::all_of(name.getValue(), [](char c) { return isAlnum(c) || c == '_'; }))
-        return createStringError(inconvertibleErrorCode(), "invalid Storage port name or width");
+          (!isAlpha(name.getValue().front()) &&
+           name.getValue().front() != '_') ||
+          !llvm::all_of(name.getValue(),
+                        [](char c) { return isAlnum(c) || c == '_'; }))
+        return createStringError(inconvertibleErrorCode(),
+                                 "invalid Storage port name or width");
       bridge.ports.push_back({name.getValue().str(), unsigned(width.getInt())});
     }
   }
   if (auto attr = request->getAttr("guards")) {
     auto guards = dyn_cast<ArrayAttr>(attr);
     if (!guards)
-      return createStringError(inconvertibleErrorCode(), "expected Storage guard array");
+      return createStringError(inconvertibleErrorCode(),
+                               "expected Storage guard array");
     for (auto item : guards) {
       auto name = dyn_cast<StringAttr>(item);
       if (!name)
-        return createStringError(inconvertibleErrorCode(), "invalid Storage guard name");
+        return createStringError(inconvertibleErrorCode(),
+                                 "invalid Storage guard name");
       bridge.guards.push_back(name.getValue().str());
     }
   }

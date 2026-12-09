@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "IntentionIR.h"
-#include "circt/Dialect/Intention/IntentionOps.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
+#include "circt/Dialect/Intention/IntentionOps.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/Verifier.h"
 #include "llvm/ADT/DenseSet.h"
@@ -36,13 +36,14 @@ uint64_t identity(Value value) {
   if (isa<intention::SignalOp, intention::ConstantOp>(owner))
     return owner->getAttrOfType<IntegerAttr>("id").getInt();
   auto result = cast<OpResult>(value);
-  return owner->getAttrOfType<DenseI64ArrayAttr>("result_ids")[result.getResultNumber()];
+  return owner->getAttrOfType<DenseI64ArrayAttr>(
+      "result_ids")[result.getResultNumber()];
 }
 } // namespace
 
 LogicalResult ExportCpp::resolveIntentionBodies(ModuleOp module,
-                                                 StringRef directory,
-                                                 IntentionImporter import) {
+                                                StringRef directory,
+                                                IntentionImporter import) {
   auto result = module.walk([&](intention::FunctionOp function) {
     auto source = function.getSourceFile();
     if (!source)
@@ -58,18 +59,23 @@ LogicalResult ExportCpp::resolveIntentionBodies(ModuleOp module,
     }
     auto file = llvm::MemoryBuffer::getFile(path);
     if (!file) {
-      function.emitOpError("cannot read callback source ") << path << ": " << file.getError().message();
+      function.emitOpError("cannot read callback source ")
+          << path << ": " << file.getError().message();
       return WalkResult::interrupt();
     }
     auto imported = import((*file)->getBuffer());
     if (!imported)
       return WalkResult::interrupt();
     auto circuits = imported->getOps<firrtl::CircuitOp>();
-    if (!llvm::hasSingleElement(circuits) || imported->getBody()->getOperations().size() != 1) {
-      function.emitOpError("callback source must contain exactly one FIRRTL circuit");
+    if (!llvm::hasSingleElement(circuits) ||
+        imported->getBody()->getOperations().size() != 1) {
+      function.emitOpError(
+          "callback source must contain exactly one FIRRTL circuit");
       return WalkResult::interrupt();
     }
-    (*circuits.begin())->moveBefore(&function.getBody().front(), function.getBody().front().end());
+    (*circuits.begin())
+        ->moveBefore(&function.getBody().front(),
+                     function.getBody().front().end());
     function->removeAttr("source_file");
     return WalkResult::advance();
   });
@@ -78,13 +84,15 @@ LogicalResult ExportCpp::resolveIntentionBodies(ModuleOp module,
 
 Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
   if (failed(verify(module)))
-    return llvm::createStringError(llvm::inconvertibleErrorCode(), "invalid Intention IR");
+    return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                   "invalid Intention IR");
   std::vector<IntentionIR> models;
   llvm::DenseSet<uint64_t> ids;
   for (auto storage : module.getOps<intention::StorageOp>()) {
     if (!ids.insert(storage.getId()).second) {
       storage.emitOpError("duplicate Storage identity");
-      return llvm::createStringError(llvm::inconvertibleErrorCode(), "duplicate Storage identity");
+      return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                     "duplicate Storage identity");
     }
     IntentionIR model;
     model.operation = storage;
@@ -95,21 +103,26 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
     for (auto item : llvm::enumerate(storage.getInitial()))
       for (auto attr : cast<ArrayAttr>(item.value())) {
         auto field = cast<DictionaryAttr>(attr);
-        auto member = intentionMember(model.entry, fieldPath(field.getAs<ArrayAttr>("path")));
+        auto member = intentionMember(
+            model.entry, fieldPath(field.getAs<ArrayAttr>("path")));
         llvm::SmallString<64> decimal;
         field.getAs<IntegerAttr>("value").getValue().toStringUnsigned(decimal);
-        model.resets.push_back({unsigned(item.index()), member, decimal.str().str()});
+        model.resets.push_back(
+            {unsigned(item.index()), member, decimal.str().str()});
       }
-    for (auto function : storage.getBody().front().getOps<intention::FunctionOp>()) {
+    for (auto function :
+         storage.getBody().front().getOps<intention::FunctionOp>()) {
       if (function.getBody().front().empty()) {
         function.emitOpError("unresolved callback source_file");
-        return llvm::createStringError(llvm::inconvertibleErrorCode(), "unresolved Storage callback");
+        return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                       "unresolved Storage callback");
       }
       IntentionFunction callback;
       callback.id = function.getId();
       callback.module = function.getModuleName().str();
       callback.ir = ModuleOp::create(function.getLoc());
-      callback.ir->getBody()->push_back(function.getBody().front().front().clone());
+      callback.ir->getBody()->push_back(
+          function.getBody().front().front().clone());
       for (auto input : function.getInputs())
         callback.inputs.push_back(layout(cast<TypeAttr>(input).getValue()));
       callback.output = layout(function.getOutput());
@@ -126,16 +139,26 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
       operation.id = op.getAttrOfType<IntegerAttr>("id").getInt();
       operation.path = fieldPath(op.getAttrOfType<ArrayAttr>("field_path"));
       auto operands = op.getOperands();
-      if (isa<intention::ReadOp>(op)) operation.kind = "ReadOp";
-      if (isa<intention::ReadFieldOp>(op)) operation.kind = "ReadFieldOp";
-      if (isa<intention::WriteOp>(op)) operation.kind = "WriteOp";
-      if (isa<intention::WriteFieldOp>(op)) operation.kind = "WriteFieldOp";
-      if (isa<intention::UpdateOp>(op)) operation.kind = "UpdateOp";
-      if (isa<intention::UpdateFieldOp>(op)) operation.kind = "UpdateFieldOp";
-      if (isa<intention::ForeachOp>(op)) operation.kind = "ForeachOp";
-      if (isa<intention::ForeachFieldOp>(op)) operation.kind = "ForeachFieldOp";
-      if (isa<intention::CamWriteOp>(op)) operation.kind = "CamWriteOp";
-      if (isa<intention::CamQueryOp>(op)) operation.kind = "CamQueryOp";
+      if (isa<intention::ReadOp>(op))
+        operation.kind = "ReadOp";
+      if (isa<intention::ReadFieldOp>(op))
+        operation.kind = "ReadFieldOp";
+      if (isa<intention::WriteOp>(op))
+        operation.kind = "WriteOp";
+      if (isa<intention::WriteFieldOp>(op))
+        operation.kind = "WriteFieldOp";
+      if (isa<intention::UpdateOp>(op))
+        operation.kind = "UpdateOp";
+      if (isa<intention::UpdateFieldOp>(op))
+        operation.kind = "UpdateFieldOp";
+      if (isa<intention::ForeachOp>(op))
+        operation.kind = "ForeachOp";
+      if (isa<intention::ForeachFieldOp>(op))
+        operation.kind = "ForeachFieldOp";
+      if (isa<intention::CamWriteOp>(op))
+        operation.kind = "CamWriteOp";
+      if (isa<intention::CamQueryOp>(op))
+        operation.kind = "CamQueryOp";
       if (isa<intention::WriteOp, intention::WriteFieldOp, intention::UpdateOp,
               intention::UpdateFieldOp, intention::CamWriteOp>(op)) {
         operation.guard = identity(operands.front());
@@ -146,12 +169,14 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
         operation.index = identity(operands.front());
         operands = operands.drop_front();
       }
-      if (isa<intention::WriteOp, intention::WriteFieldOp, intention::CamWriteOp>(op)) {
+      if (isa<intention::WriteOp, intention::WriteFieldOp,
+              intention::CamWriteOp>(op)) {
         operation.value = identity(operands.front());
         operands = operands.drop_front();
       }
       if (auto callee = op.getAttrOfType<FlatSymbolRefAttr>("callee")) {
-        auto callback = cast<intention::FunctionOp>(SymbolTable::lookupSymbolIn(storage, callee));
+        auto callback = cast<intention::FunctionOp>(
+            SymbolTable::lookupSymbolIn(storage, callee));
         operation.function = callback.getId();
       }
       if (auto query = dyn_cast<intention::CamQueryOp>(op)) {
@@ -172,13 +197,21 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
   for (auto &model : models)
     for (auto &callback : model.functions) {
       auto [found, inserted] = functions.emplace(callback.id, &callback);
-      if (!inserted && (found->second->module != callback.module ||
-          found->second->output.type != callback.output.type ||
-          found->second->inputs.size() != callback.inputs.size() ||
-          !OperationEquivalence::isEquivalentTo(*found->second->ir, *callback.ir,
-                                                OperationEquivalence::IgnoreLocations))) {
+      bool compatible =
+          inserted || (found->second->module == callback.module &&
+                       found->second->output.type == callback.output.type &&
+                       found->second->inputs.size() == callback.inputs.size());
+      if (!inserted && compatible)
+        for (auto [previous, current] :
+             llvm::zip(found->second->inputs, callback.inputs))
+          compatible &= previous.type == current.type;
+      if (!inserted &&
+          (!compatible || !OperationEquivalence::isEquivalentTo(
+                              *found->second->ir, *callback.ir,
+                              OperationEquivalence::IgnoreLocations))) {
         model.operation.emitOpError("conflicting global Storage function");
-        return llvm::createStringError(llvm::inconvertibleErrorCode(), "conflicting Storage callback");
+        return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                       "conflicting Storage callback");
       }
     }
   llvm::sort(models, [](auto &a, auto &b) { return a.id < b.id; });

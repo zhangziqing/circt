@@ -50,7 +50,8 @@ struct IntentionIR {
 /// Derived emitter view; the dialect remains the authoritative contract.
 llvm::Expected<std::vector<IntentionIR>> readIntentionIR(mlir::ModuleOp module);
 mlir::LogicalResult resolveIntentionBodies(mlir::ModuleOp module,
-    llvm::StringRef directory, IntentionImporter import);
+                                           llvm::StringRef directory,
+                                           IntentionImporter import);
 EntryField intentionMember(const EntryLayout &shape, llvm::StringRef path);
 } // namespace circt::ExportCpp
 #endif

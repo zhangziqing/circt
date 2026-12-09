@@ -33,8 +33,10 @@ using IntentionImporter =
 /// Source callback files are resolved into FIRRTL regions before analysis.
 /// Artifacts are written directly to directory after successful compilation.
 mlir::LogicalResult exportCppStorage(mlir::ModuleOp module,
-    llvm::StringRef directory, llvm::StringRef sourceDirectory,
-    IntentionCompiler compile, IntentionImporter import);
+                                     llvm::StringRef directory,
+                                     llvm::StringRef sourceDirectory,
+                                     IntentionCompiler compile,
+                                     IntentionImporter import);
 
 /// Emit the shared layout and state for a Storage context.
 mlir::LogicalResult exportCppLayout(mlir::ModuleOp module,

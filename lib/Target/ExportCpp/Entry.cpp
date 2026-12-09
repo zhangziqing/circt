@@ -210,7 +210,7 @@ std::optional<EntryField> EntryLayout::member(llvm::StringRef path) const {
 }
 
 EntryField circt::ExportCpp::intentionMember(const EntryLayout &shape,
-                                            StringRef path) {
+                                             StringRef path) {
   auto field = shape.member(path);
   assert(field && "validated Storage field");
   return *field;

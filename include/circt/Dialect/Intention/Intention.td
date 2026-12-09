@@ -8,6 +8,7 @@ include "mlir/IR/SymbolInterfaces.td"
 def IntentionDialect : Dialect {
   let name = "intention";
   let cppNamespace = "::circt::intention";
+  let dependentDialects = ["::circt::firrtl::FIRRTLDialect"];
   let summary = "Captured Storage contracts and their FIRRTL implementations";
   let description = [{
     This dialect carries the existing IntentionIR boundary contract. Logical
@@ -28,7 +29,7 @@ class IntentionOp<string name, list<Trait> traits = []> :
     Op<IntentionDialect, name, traits>;
 
 def StorageOp : IntentionOp<"storage", [Symbol, SymbolTable, IsolatedFromAbove,
-    SingleBlock, NoTerminator]> {
+    SingleBlock, NoRegionArguments, NoTerminator]> {
   let summary = "A captured IntentionIR Storage instance";
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id, I64Attr:$entries,
     TypeAttr:$entry, StrAttr:$packing, DictionaryAttr:$clock,
@@ -40,7 +41,7 @@ def StorageOp : IntentionOp<"storage", [Symbol, SymbolTable, IsolatedFromAbove,
 }
 
 def FunctionOp : IntentionOp<"function", [Symbol, HasParent<"StorageOp">,
-    IsolatedFromAbove, SingleBlock, NoTerminator]> {
+    IsolatedFromAbove, SingleBlock, NoRegionArguments, NoTerminator]> {
   let summary = "An existing captured callback with a FIRRTL circuit body";
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
     StrAttr:$module_name, ArrayAttr:$inputs, TypeAttr:$output,

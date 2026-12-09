@@ -8,7 +8,7 @@
 namespace circt::intention {
 /// Resolve an existing IntentionIR static field path. Null means invalid.
 mlir::Type getFieldType(mlir::Type type, mlir::ArrayAttr path);
-}
+} // namespace circt::intention
 #define GET_OP_CLASSES
 #include "circt/Dialect/Intention/Intention.h.inc"
 #endif
