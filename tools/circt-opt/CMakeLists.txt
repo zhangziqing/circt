@@ -58,6 +58,7 @@ target_link_libraries(circt-opt
   CIRCTIbis
   CIRCTIbisTransforms
   CIRCTInteropDialect
+  CIRCTIntention
   CIRCTHWToLLHD
   CIRCTHWToSystemC
   CIRCTHWToSV

@@ -16,6 +16,7 @@ target_link_libraries(firtool PRIVATE
   CIRCTHWTransforms
   CIRCTOMTransforms
   CIRCTExportCpp
+  CIRCTIntention
   CIRCTSeq
   CIRCTSVTransforms
   CIRCTTransforms

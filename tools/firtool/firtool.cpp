@@ -24,6 +24,7 @@
 #include "circt/Dialect/HW/HWDialect.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/HW/HWPasses.h"
+#include "circt/Dialect/Intention/IntentionDialect.h"
 #include "circt/Dialect/LTL/LTLDialect.h"
 #include "circt/Dialect/OM/OMDialect.h"
 #include "circt/Dialect/OM/OMOps.h"
@@ -774,7 +775,8 @@ static LogicalResult executeFirtool(MLIRContext &context,
   context.loadDialect<chirrtl::CHIRRTLDialect, firrtl::FIRRTLDialect,
                       hw::HWDialect, comb::CombDialect, seq::SeqDialect,
                       om::OMDialect, sv::SVDialect, verif::VerifDialect,
-                      ltl::LTLDialect, debug::DebugDialect>();
+                      ltl::LTLDialect, debug::DebugDialect,
+                      intention::IntentionDialect>();
 
   // Process the input.
   if (failed(processInput(context, firtoolOptions, ts, std::move(input),
