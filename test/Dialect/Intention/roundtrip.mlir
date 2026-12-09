@@ -1,4 +1,8 @@
 // RUN: circt-opt %s | circt-opt | FileCheck %s
+// RUN: firtool --emit-cpp --cpp-storage --cpp-storage-dir=%t/first %s
+// RUN: firtool --emit-cpp --cpp-storage --cpp-storage-dir=%t/second %t/first/intention.mlir
+// RUN: diff %t/first/storage_dpi.cpp %t/second/storage_dpi.cpp
+// RUN: diff %t/first/storage_layout_0.hpp %t/second/storage_layout_0.hpp
 
 module {
   // CHECK: "intention.storage"
