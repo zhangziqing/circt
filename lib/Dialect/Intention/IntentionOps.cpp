@@ -3,15 +3,15 @@
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MathExtras.h"
 #include <limits>
 using namespace circt;
 using namespace circt::intention;
 using namespace mlir;
 
-namespace {
 static bool logicalType(Type type) {
   if (!type)
     return false;
@@ -50,14 +50,30 @@ static bool signalBinding(Attribute attr, Type type) {
           source.getValue() ==
               firrtl::UIntType::get(type.getContext(), width(type)));
 }
+static ArrayAttr canonicalizeFieldPath(ArrayAttr path) {
+  SmallVector<Attribute> canonical;
+  auto indexType = IntegerType::get(path.getContext(), 64);
+  for (auto step : path) {
+    if (auto index = dyn_cast<IntegerAttr>(step))
+      canonical.push_back(
+          IntegerAttr::get(indexType, index.getValue().getZExtValue()));
+    else
+      canonical.push_back(step);
+  }
+  return ArrayAttr::get(path.getContext(), canonical);
+}
 static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
   auto entry = storage.getEntry();
-  auto selected =
-      getFieldType(entry, op.getAttrOfType<ArrayAttr>("field_path"));
+  auto pathAttr = op.getAttr("field_path");
   auto path = op.getAttrOfType<ArrayAttr>("field_path");
-  if (!selected ||
-      (isa<ReadFieldOp, WriteFieldOp, UpdateFieldOp, ForeachFieldOp>(op) &&
-       (!path || path.empty())))
+  bool fieldOperation =
+      isa<ReadFieldOp, WriteFieldOp, UpdateFieldOp, ForeachFieldOp>(op);
+  bool supportsFieldPath = fieldOperation || isa<CamWriteOp>(op);
+  if (pathAttr && !supportsFieldPath)
+    return op.emitOpError(
+        "field_path is only valid for field-specific Storage operations");
+  auto selected = supportsFieldPath ? getFieldType(entry, path) : entry;
+  if (!selected || (fieldOperation && (!path || path.empty())))
     return op.emitOpError("invalid Storage field selection");
   auto u1 = firrtl::UIntType::get(op.getContext(), 1);
   auto operands = op.getOperands();
@@ -150,8 +166,6 @@ static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
   }
   return success();
 }
-} // namespace
-
 Type circt::intention::getFieldType(Type type, ArrayAttr path) {
   if (!path)
     return type;
@@ -207,8 +221,9 @@ LogicalResult StorageOp::verifyRegions() {
       auto path = field ? field.getAs<ArrayAttr>("path") : ArrayAttr();
       auto bits = field ? field.getAs<IntegerAttr>("value") : IntegerAttr();
       auto type = path ? getFieldType(getEntry(), path) : Type();
-      if (!type || !isa<firrtl::IntType>(type) || !paths.insert(path).second ||
-          !bits || bits.getValue().getActiveBits() > uint64_t(width(type)))
+      if (!type || !isa<firrtl::IntType>(type) ||
+          !paths.insert(canonicalizeFieldPath(path)).second || !bits ||
+          bits.getValue().getActiveBits() > uint64_t(width(type)))
         return emitOpError("invalid Storage reset field or value");
     }
   }

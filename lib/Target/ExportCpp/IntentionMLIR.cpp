@@ -14,13 +14,12 @@ using namespace mlir;
 using llvm::Expected;
 using llvm::StringRef;
 
-namespace {
-EntryLayout layout(Type type) {
+static EntryLayout layout(Type type) {
   auto value = EntryLayout::get(type);
   assert(succeeded(value) && "verified Intention logical type");
   return std::move(*value);
 }
-std::string fieldPath(ArrayAttr path) {
+static std::string fieldPath(ArrayAttr path) {
   std::string result;
   if (path)
     for (auto step : path) {
@@ -31,7 +30,7 @@ std::string fieldPath(ArrayAttr path) {
     }
   return result;
 }
-uint64_t identity(Value value) {
+static uint64_t identity(Value value) {
   auto *owner = value.getDefiningOp();
   if (isa<intention::SignalOp, intention::ConstantOp>(owner))
     return owner->getAttrOfType<IntegerAttr>("id").getInt();
@@ -39,8 +38,6 @@ uint64_t identity(Value value) {
   return owner->getAttrOfType<DenseI64ArrayAttr>(
       "result_ids")[result.getResultNumber()];
 }
-} // namespace
-
 LogicalResult ExportCpp::resolveIntentionBodies(ModuleOp module,
                                                 StringRef directory,
                                                 IntentionImporter import) {
