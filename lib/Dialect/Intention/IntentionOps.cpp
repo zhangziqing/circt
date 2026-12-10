@@ -50,6 +50,19 @@ static bool signalBinding(Attribute attr, Type type) {
           source.getValue() ==
               firrtl::UIntType::get(type.getContext(), width(type)));
 }
+static bool positiveWidths(llvm::ArrayRef<int64_t> widths,
+                           bool allowEmpty = false) {
+  return (allowEmpty || !widths.empty()) &&
+         llvm::all_of(widths, [](int64_t value) {
+           return value > 0 && value <= std::numeric_limits<int>::max();
+         });
+}
+static bool bridgeIdentifier(StringRef name) {
+  return !name.empty() &&
+         (llvm::isAlpha(name.front()) || name.front() == '_') &&
+         llvm::all_of(name,
+                      [](char c) { return llvm::isAlnum(c) || c == '_'; });
+}
 static ArrayAttr canonicalizeFieldPath(ArrayAttr path) {
   SmallVector<Attribute> canonical;
   auto indexType = IntegerType::get(path.getContext(), 64);
@@ -61,6 +74,63 @@ static ArrayAttr canonicalizeFieldPath(ArrayAttr path) {
       canonical.push_back(step);
   }
   return ArrayAttr::get(path.getContext(), canonical);
+}
+LogicalResult BridgeReadOp::verify() {
+  if (getStorageAttr().getInt() < 0 || getOpAttr().getInt() < 0 ||
+      getWidthAttr().getInt() <= 0 ||
+      getWidth() > std::numeric_limits<int>::max())
+    return emitOpError("requires nonnegative identities and a positive width");
+  return success();
+}
+LogicalResult BridgeReadFieldOp::verify() {
+  if (getStorageAttr().getInt() < 0 || getOpAttr().getInt() < 0 ||
+      getWidthAttr().getInt() <= 0 ||
+      getWidth() > std::numeric_limits<int>::max())
+    return emitOpError("requires nonnegative identities and a positive width");
+  return success();
+}
+LogicalResult BridgeBatchOp::verify() {
+  if (getStorageAttr().getInt() < 0 || !positiveWidths(getWidths()))
+    return emitOpError(
+        "requires a nonnegative identity and positive read widths");
+  return success();
+}
+LogicalResult BridgeQueryOp::verify() {
+  if (getStorageAttr().getInt() < 0 || getOpAttr().getInt() < 0 ||
+      getFunctionAttr().getInt() < 0 ||
+      !positiveWidths(getParameters(), true) || !positiveWidths(getResults()))
+    return emitOpError("requires nonnegative identities and positive widths");
+  return success();
+}
+LogicalResult BridgeCycleOp::verify() {
+  if (getStorageAttr().getInt() < 0 || getPorts().empty())
+    return emitOpError("requires a nonnegative identity and cycle ports");
+  SmallVector<std::pair<StringRef, int64_t>> ports;
+  llvm::StringSet<> names;
+  for (auto item : getPorts()) {
+    auto port = dyn_cast<DictionaryAttr>(item);
+    auto name = port ? port.getAs<StringAttr>("name") : StringAttr();
+    auto width = port ? port.getAs<IntegerAttr>("width") : IntegerAttr();
+    if (!name || !bridgeIdentifier(name.getValue()) || !width ||
+        !width.getValue().isSignedIntN(64) || width.getInt() <= 0 ||
+        width.getInt() > std::numeric_limits<int>::max() ||
+        !names.insert(name.getValue()).second)
+      return emitOpError("contains an invalid or duplicate cycle port");
+    ports.emplace_back(name.getValue(), width.getInt());
+  }
+  if (ports.front().first != "reset" || ports.front().second != 1)
+    return emitOpError("requires reset as its first one-bit port");
+  llvm::StringSet<> guards;
+  for (auto item : getGuards()) {
+    auto guard = dyn_cast<StringAttr>(item);
+    if (!guard || !bridgeIdentifier(guard.getValue()) ||
+        !guards.insert(guard.getValue()).second ||
+        !llvm::any_of(ports, [&](auto port) {
+          return port.first == guard.getValue() && port.second == 1;
+        }))
+      return emitOpError("contains an invalid cycle guard");
+  }
+  return success();
 }
 static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
   auto entry = storage.getEntry();

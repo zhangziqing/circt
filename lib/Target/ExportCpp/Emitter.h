@@ -31,12 +31,14 @@ struct IntentionResultPacking {
   unsigned words = 0;
   explicit IntentionResultPacking(llvm::ArrayRef<unsigned> widths = {});
 };
+enum class IntentionBridgeKind { Read, ReadField, Batch, Query, Cycle };
 struct IntentionBridge {
-  std::string kind, name, symbol;
+  IntentionBridgeKind kind = IntentionBridgeKind::Cycle;
+  std::string name, symbol;
   IntentionResultPacking packing;
   std::vector<IntentionPort> arguments;
   int64_t storage = 0, op = 0, function = 0;
-  int64_t width = 0, count = 0;
+  int64_t width = 0;
   bool overflow = false;
   std::vector<int64_t> parameters, results;
   std::vector<IntentionPort> ports;

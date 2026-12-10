@@ -6,10 +6,12 @@
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/Verifier.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/ToolOutputFile.h"
 #include <limits>
@@ -21,8 +23,7 @@ using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
 
-static Expected<IntentionBridge>
-readIntentionBridge(intention::BridgeOp request);
+static Expected<IntentionBridge> readIntentionBridge(Operation &request);
 static Expected<std::vector<IntentionBridge>>
 prepareIntentionInterfaces(const IntentionIR &storage);
 
@@ -264,37 +265,34 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(
     IntentionCompiler compile, IntentionImporter import) {
   if (directory.empty())
     return module.emitError("Storage compilation requires --cpp-storage-dir");
+  if (failed(verify(module)))
+    return failure();
   std::map<std::string, std::string> files;
-  auto bridges = module.getOps<intention::BridgeOp>();
-  if (!bridges.empty()) {
-    if (!llvm::hasSingleElement(bridges) ||
-        module.getBody()->getOperations().size() != 1)
+  auto *request =
+      module.getBody()->empty() ? nullptr : &module.getBody()->front();
+  if (request && isa<intention::BridgeReadOp, intention::BridgeReadFieldOp,
+                     intention::BridgeBatchOp, intention::BridgeQueryOp,
+                     intention::BridgeCycleOp>(request)) {
+    if (module.getBody()->getOperations().size() != 1)
       return module.emitError("a bridge request must be the only operation");
-    auto request = *bridges.begin();
-    auto bridge = readIntentionBridge(request);
+    auto bridge = readIntentionBridge(*request);
     if (!bridge)
-      return request.emitError(toString(bridge.takeError()));
+      return request->emitError(toString(bridge.takeError()));
     files[bridge->name + ".sv"] = emitIntentionBridge(*bridge, bridge->name);
-    OpBuilder builder(module.getContext());
-    request->setAttr("name", builder.getStringAttr(bridge->name));
-    request->setAttr("words", builder.getI64IntegerAttr(bridge->packing.words));
-    SmallVector<int64_t> widths, offsets;
-    for (auto field : bridge->packing.fields) {
-      widths.push_back(field.width);
-      offsets.push_back(field.offset);
-    }
-    request->setAttr("field_widths", builder.getDenseI64ArrayAttr(widths));
-    request->setAttr("field_offsets", builder.getDenseI64ArrayAttr(offsets));
-    request->setAttrs(builder.getDictionaryAttr(
-        {builder.getNamedAttr("kind", request.getKindAttr()),
-         builder.getNamedAttr("storage", request.getStorageAttr()),
-         builder.getNamedAttr("name", request->getAttr("name")),
-         builder.getNamedAttr("words", request->getAttr("words")),
-         builder.getNamedAttr("field_widths", request->getAttr("field_widths")),
-         builder.getNamedAttr("field_offsets",
-                              request->getAttr("field_offsets"))}));
-    raw_string_ostream stream(files["bridge.mlir"]);
-    module.print(stream, OpPrintingFlags().enableDebugInfo());
+    raw_string_ostream stream(files["bridge.json"]);
+    llvm::json::OStream json(stream, 2);
+    json.object([&] {
+      json.attribute("name", bridge->name);
+      json.attribute("words", static_cast<int64_t>(bridge->packing.words));
+      json.attributeArray("fields", [&] {
+        for (auto field : bridge->packing.fields)
+          json.object([&] {
+            json.attribute("width", static_cast<int64_t>(field.width));
+            json.attribute("offset", static_cast<int64_t>(field.offset));
+          });
+      });
+    });
+    stream << "\n";
   } else {
     for (auto &op : *module.getBody())
       if (!isa<intention::StorageOp>(op))
@@ -426,49 +424,6 @@ intentionCyclePorts(const IntentionIR &storage) {
   return orderCyclePorts(std::move(ports));
 }
 
-static Error validateIntentionBridgeRequest(IntentionBridge &bridge) {
-  auto positive = [](int64_t width) {
-    return width > 0 && width <= std::numeric_limits<int>::max();
-  };
-  if (bridge.storage < 0 || bridge.op < 0 || bridge.function < 0)
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage bridge identity");
-  if (!llvm::all_of(bridge.parameters, positive) ||
-      !llvm::all_of(bridge.results, positive))
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage bridge width");
-  llvm::StringSet<> portNames;
-  for (auto &port : bridge.ports)
-    if (!portNames.insert(port.name).second)
-      return createStringError(inconvertibleErrorCode(),
-                               "duplicate Storage bridge port");
-  for (auto &guard : bridge.guards)
-    if (!llvm::any_of(bridge.ports,
-                      [&](auto &p) { return p.name == guard && p.width == 1; }))
-      return createStringError(inconvertibleErrorCode(),
-                               "invalid Storage cycle guard");
-  if (bridge.kind == "cycle")
-    bridge.ports = orderCyclePorts(std::move(bridge.ports));
-  if (bridge.kind == "read" || bridge.kind == "read_field" ||
-      bridge.kind == "batch") {
-    if ((bridge.results.empty() && !positive(bridge.width)) ||
-        (bridge.kind != "batch" && !positive(bridge.width)) ||
-        (bridge.kind == "batch" &&
-         (!positive(bridge.count) ||
-          (!bridge.results.empty() &&
-           bridge.results.size() != unsigned(bridge.count)))))
-      return createStringError(inconvertibleErrorCode(),
-                               "invalid Storage read bridge");
-  } else if (bridge.kind == "query" && !bridge.results.empty()) {
-    return Error::success();
-  } else if (bridge.kind != "cycle" || bridge.ports.empty() ||
-             bridge.ports.front().name != "reset" ||
-             bridge.ports.front().width != 1)
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage bridge kind or ports");
-  return Error::success();
-}
-
 static Expected<IntentionBridge>
 prepareIntentionBridge(IntentionBridge bridge) {
   uint64_t total = 0;
@@ -478,19 +433,22 @@ prepareIntentionBridge(IntentionBridge bridge) {
     return createStringError(inconvertibleErrorCode(),
                              "Storage result packing overflow");
   std::string name;
-  if (bridge.kind == "read" || bridge.kind == "read_field" ||
-      bridge.kind == "batch") {
-    name = bridge.kind != "batch"
+  if (bridge.kind == IntentionBridgeKind::Read ||
+      bridge.kind == IntentionBridgeKind::ReadField ||
+      bridge.kind == IntentionBridgeKind::Batch) {
+    name = bridge.kind != IntentionBridgeKind::Batch
                ? "StorageReadBridge_" + std::to_string(bridge.storage) + "_" +
                      std::to_string(bridge.op)
                : "StorageReadBatchBridge_" + std::to_string(bridge.storage);
-  } else if (bridge.kind == "query") {
+  } else if (bridge.kind == IntentionBridgeKind::Query) {
     name = "StorageFunctionQuery_" + std::to_string(bridge.storage) + "_" +
            std::to_string(bridge.op) + "_fn_" + std::to_string(bridge.function);
   } else {
     name = "StorageCycleBridge_" + std::to_string(bridge.storage);
   }
   bridge.name = name;
+  if (bridge.kind == IntentionBridgeKind::Cycle)
+    bridge.ports = orderCyclePorts(std::move(bridge.ports));
   bridge.packing = IntentionResultPacking(
       std::vector<unsigned>(bridge.results.begin(), bridge.results.end()));
   auto add = [&](std::string name, unsigned width, bool output = false) {
@@ -505,9 +463,12 @@ prepareIntentionBridge(IntentionBridge bridge) {
       bridge.arguments.back().bits = port.bits;
     }
   };
-  if (bridge.kind == "read" || bridge.kind == "read_field") {
-    bridge.symbol = intentionSymbol(bridge.kind, bridge.storage);
-    if (bridge.kind == "read_field")
+  if (bridge.kind == IntentionBridgeKind::Read ||
+      bridge.kind == IntentionBridgeKind::ReadField) {
+    bridge.symbol = intentionSymbol(
+        bridge.kind == IntentionBridgeKind::Read ? "read" : "read_field",
+        bridge.storage);
+    if (bridge.kind == IntentionBridgeKind::ReadField)
       bridge.symbol += "_" + std::to_string(bridge.op);
     add("index", 64);
     add("epoch", 1);
@@ -516,16 +477,16 @@ prepareIntentionBridge(IntentionBridge bridge) {
         add("word_" + std::to_string(i), 64, true);
   } else {
     add("epoch", 1);
-    if (bridge.kind == "batch") {
+    if (bridge.kind == IntentionBridgeKind::Batch) {
       bridge.symbol = intentionSymbol("read_batch", bridge.storage);
-      for (unsigned i = 0; i < bridge.count; ++i) {
+      for (unsigned i = 0; i < bridge.results.size(); ++i) {
         add("index_" + std::to_string(i), 64);
-        auto width = bridge.results.empty() ? bridge.width : bridge.results[i];
+        auto width = bridge.results[i];
         for (unsigned j = 0; j < (width + 63) / 64; ++j)
           add("value_" + std::to_string(i) + "_word_" + std::to_string(j), 64,
               true);
       }
-    } else if (bridge.kind == "query") {
+    } else if (bridge.kind == IntentionBridgeKind::Query) {
       bridge.symbol = intentionSymbol("query", bridge.storage) + "_" +
                       std::to_string(bridge.op);
       bridge.ports.clear();
@@ -543,78 +504,44 @@ prepareIntentionBridge(IntentionBridge bridge) {
   }
   return bridge;
 }
-static Expected<IntentionBridge>
-readIntentionBridge(intention::BridgeOp request) {
+static Expected<IntentionBridge> readIntentionBridge(Operation &request) {
   IntentionBridge bridge;
-  bridge.kind = request.getKind().str();
-  bridge.storage = request.getStorageAttr().getInt();
-  auto integer = [&](StringRef key, int64_t &value) {
-    if (auto attr = request->getAttr(key)) {
-      auto number = dyn_cast<IntegerAttr>(attr);
-      if (!number || !number.getValue().isSignedIntN(64))
-        return false;
-      value = number.getInt();
+  if (auto read = dyn_cast<intention::BridgeReadOp>(request)) {
+    bridge.kind = IntentionBridgeKind::Read;
+    bridge.storage = read.getStorage();
+    bridge.op = read.getOp();
+    bridge.width = read.getWidth();
+  } else if (auto read = dyn_cast<intention::BridgeReadFieldOp>(request)) {
+    bridge.kind = IntentionBridgeKind::ReadField;
+    bridge.storage = read.getStorage();
+    bridge.op = read.getOp();
+    bridge.width = read.getWidth();
+  } else if (auto batch = dyn_cast<intention::BridgeBatchOp>(request)) {
+    bridge.kind = IntentionBridgeKind::Batch;
+    bridge.storage = batch.getStorage();
+    bridge.results.assign(batch.getWidths().begin(), batch.getWidths().end());
+  } else if (auto query = dyn_cast<intention::BridgeQueryOp>(request)) {
+    bridge.kind = IntentionBridgeKind::Query;
+    bridge.storage = query.getStorage();
+    bridge.op = query.getOp();
+    bridge.function = query.getFunction();
+    bridge.parameters.assign(query.getParameters().begin(),
+                             query.getParameters().end());
+    bridge.results.assign(query.getResults().begin(), query.getResults().end());
+    bridge.overflow = query.getOverflow();
+  } else {
+    auto cycle = cast<intention::BridgeCycleOp>(request);
+    bridge.kind = IntentionBridgeKind::Cycle;
+    bridge.storage = cycle.getStorage();
+    for (auto item : cycle.getPorts()) {
+      auto port = cast<DictionaryAttr>(item);
+      bridge.ports.push_back(
+          {port.getAs<StringAttr>("name").getValue().str(),
+           unsigned(port.getAs<IntegerAttr>("width").getInt())});
     }
-    return true;
-  };
-  auto array = [&](StringRef key, std::vector<int64_t> &values) {
-    if (auto attr = request->getAttr(key)) {
-      auto numbers = dyn_cast<DenseI64ArrayAttr>(attr);
-      if (!numbers)
-        return false;
-      values.assign(numbers.asArrayRef().begin(), numbers.asArrayRef().end());
-    }
-    return true;
-  };
-  if (!integer("op", bridge.op) || !integer("function", bridge.function) ||
-      !integer("width", bridge.width) || !integer("count", bridge.count) ||
-      !array("parameters", bridge.parameters) ||
-      !array("results", bridge.results))
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage bridge integer attributes");
-  if (auto attr = request->getAttr("overflow")) {
-    auto flag = dyn_cast<BoolAttr>(attr);
-    if (!flag)
-      return createStringError(inconvertibleErrorCode(),
-                               "invalid Storage overflow flag");
-    bridge.overflow = flag.getValue();
+    for (auto guard : cycle.getGuards())
+      bridge.guards.push_back(cast<StringAttr>(guard).getValue().str());
   }
-  if (auto attr = request->getAttr("ports")) {
-    auto ports = dyn_cast<ArrayAttr>(attr);
-    if (!ports)
-      return createStringError(inconvertibleErrorCode(),
-                               "expected Storage bridge port array");
-    for (auto item : ports) {
-      auto port = dyn_cast<DictionaryAttr>(item);
-      auto name = port ? port.getAs<StringAttr>("name") : StringAttr();
-      auto width = port ? port.getAs<IntegerAttr>("width") : IntegerAttr();
-      if (!name || name.getValue().empty() || !width ||
-          !width.getValue().isSignedIntN(64) || width.getInt() <= 0 ||
-          width.getInt() > std::numeric_limits<int>::max() ||
-          (!isAlpha(name.getValue().front()) &&
-           name.getValue().front() != '_') ||
-          !llvm::all_of(name.getValue(),
-                        [](char c) { return isAlnum(c) || c == '_'; }))
-        return createStringError(inconvertibleErrorCode(),
-                                 "invalid Storage port name or width");
-      bridge.ports.push_back({name.getValue().str(), unsigned(width.getInt())});
-    }
-  }
-  if (auto attr = request->getAttr("guards")) {
-    auto guards = dyn_cast<ArrayAttr>(attr);
-    if (!guards)
-      return createStringError(inconvertibleErrorCode(),
-                               "expected Storage guard array");
-    for (auto item : guards) {
-      auto name = dyn_cast<StringAttr>(item);
-      if (!name)
-        return createStringError(inconvertibleErrorCode(),
-                                 "invalid Storage guard name");
-      bridge.guards.push_back(name.getValue().str());
-    }
-  }
-  if (auto error = validateIntentionBridgeRequest(bridge))
-    return std::move(error);
   return prepareIntentionBridge(std::move(bridge));
 }
 
@@ -630,12 +557,13 @@ prepareIntentionInterfaces(const IntentionIR &storage) {
       if (reads.size() == unsigned(std::numeric_limits<int>::max()))
         return createStringError(inconvertibleErrorCode(),
                                  "Storage read batch count overflow");
-      bridge.kind = op.kind == "ReadOp" ? "read" : "read_field";
+      bridge.kind = op.kind == "ReadOp" ? IntentionBridgeKind::Read
+                                        : IntentionBridgeKind::ReadField;
       bridge.width = intentionMember(storage.entry, op.path).width;
       reads.push_back(bridge.width);
     } else if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
                op.kind == "CamQueryOp") {
-      bridge.kind = "query";
+      bridge.kind = IntentionBridgeKind::Query;
       bridge.function = op.function;
       bridge.overflow = op.query == "ReadMatches";
       for (auto id : op.parameters)
@@ -649,15 +577,13 @@ prepareIntentionInterfaces(const IntentionIR &storage) {
   if (!reads.empty()) {
     IntentionBridge bridge;
     bridge.storage = storage.id;
-    bridge.kind = "batch";
-    bridge.count = reads.size();
-    bridge.width = storage.entry.width;
+    bridge.kind = IntentionBridgeKind::Batch;
     bridge.results = std::move(reads);
     requests.push_back(std::move(bridge));
   }
   IntentionBridge cycle;
   cycle.storage = storage.id;
-  cycle.kind = "cycle";
+  cycle.kind = IntentionBridgeKind::Cycle;
   cycle.ports = intentionCyclePorts(storage);
   if (storage.initialized)
     cycle.guards.push_back("reset");

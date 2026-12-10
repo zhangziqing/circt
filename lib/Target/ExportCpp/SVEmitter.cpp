@@ -37,8 +37,8 @@ static std::string svValues(ArrayRef<IntentionPort> arguments) {
   return result;
 }
 static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
-  const bool batch = bridge.kind == "batch";
-  const unsigned count = batch ? bridge.count : 1;
+  const bool batch = bridge.kind == IntentionBridgeKind::Batch;
+  const unsigned count = batch ? bridge.results.size() : 1;
   const auto &symbol = bridge.symbol;
   std::string ports, locals, call = "epoch", outputs;
   if (!batch && bridge.width <= 64)
@@ -56,8 +56,7 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
     call = "index, epoch";
   }
   for (unsigned i = 0; i < count; ++i) {
-    auto width =
-        batch && !bridge.results.empty() ? bridge.results[i] : bridge.width;
+    auto width = batch ? bridge.results[i] : bridge.width;
     auto index = batch ? "index_" + std::to_string(i) : "index";
     auto value = batch ? "value_" + std::to_string(i) : "value";
     ports += ", input [63:0] " + index + ", output logic [" +
@@ -135,10 +134,11 @@ static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
 }
 std::string circt::ExportCpp::emitIntentionBridge(const IntentionBridge &bridge,
                                                   StringRef name) {
-  if (bridge.kind == "read" || bridge.kind == "read_field" ||
-      bridge.kind == "batch")
+  if (bridge.kind == IntentionBridgeKind::Read ||
+      bridge.kind == IntentionBridgeKind::ReadField ||
+      bridge.kind == IntentionBridgeKind::Batch)
     return readBridge(bridge, name);
-  if (bridge.kind == "query")
+  if (bridge.kind == IntentionBridgeKind::Query)
     return queryBridge(bridge, name);
   return cycleBridge(bridge, name);
 }

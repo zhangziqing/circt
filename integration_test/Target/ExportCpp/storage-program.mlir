@@ -2,6 +2,7 @@
 // RUN: %PYTHON% %t/check.py firtool c++ %t
 
 //--- check.py
+import json
 import pathlib
 import subprocess
 import sys
@@ -37,11 +38,31 @@ subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                 "-I" + str(directory), str(directory / "check.cpp"),
                 "-o", str(directory / "check")], check=True)
 subprocess.run([str(directory / "check")], check=True)
-abi = compile_model('"intention.bridge"() {kind = "query", storage = 0 : i64, op = 2 : i64,'
-                    ' function = 0 : i64, parameters = array<i64: 129>,'
-                    ' results = array<i64: 129, 129, 129, 129>} : () -> ()')
-assert "field_offsets = array<i64: 0, 192, 384, 576>" in abi["bridge.mlir"]
-assert "words = 12 : i64" in abi["bridge.mlir"]
+requests = [
+    ('"intention.bridge_read"() {storage = 0 : i64, op = 3 : i64, width = 129 : i64}',
+     "StorageReadBridge_0_3.sv"),
+    ('"intention.bridge_batch"() {storage = 0 : i64, widths = array<i64: 129>}',
+     "StorageReadBatchBridge_0.sv"),
+    ('"intention.bridge_query"() {storage = 0 : i64, op = 2 : i64, function = 0 : i64,'
+     ' parameters = array<i64: 129>, results = array<i64: 129, 129, 129, 129>,'
+     ' overflow = false}', "StorageFunctionQuery_0_2_fn_0.sv"),
+    ('"intention.bridge_cycle"() {storage = 0 : i64, ports = ['
+     '{name = "reset", width = 1 : i64}, {name = "function_parameter_1_0", width = 129 : i64},'
+     '{name = "value_0", width = 129 : i64}, {name = "index_0", width = 3 : i64},'
+     '{name = "function_guard_1", width = 1 : i64}, {name = "guard_0", width = 1 : i64}],'
+     ' guards = ["reset", "guard_0", "function_guard_1"]}', "StorageCycleBridge_0.sv"),
+]
+for request, name in requests:
+    bridge = compile_model(request + " : () -> ()")
+    assert bridge[name] == files[name], name
+    summary = json.loads(bridge["bridge.json"])
+    assert summary["name"] + ".sv" == name
+    if name.startswith("StorageFunctionQuery"):
+        assert summary["fields"] == [{"width": 129, "offset": i * 192} for i in range(4)]
+        assert summary["words"] == 12
+field_bridge = compile_model('"intention.bridge_read_field"() {storage = 0 : i64,'
+                            ' op = 3 : i64, width = 65 : i64} : () -> ()')
+assert "intention_storage_read_field_0_3" in field_bridge["StorageReadBridge_0_3.sv"]
 //--- function.fir
 FIRRTL version 3.3.0
 circuit Transform :

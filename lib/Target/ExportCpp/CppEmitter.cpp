@@ -881,7 +881,8 @@ void readFunctions(raw_ostream &os, const IntentionIR &s,
   };
   std::set<std::string> emitted;
   for (auto &bridge : interfaces) {
-    if (bridge.kind != "read" && bridge.kind != "read_field")
+    if (bridge.kind != IntentionBridgeKind::Read &&
+        bridge.kind != IntentionBridgeKind::ReadField)
       continue;
     if (!emitted.insert(bridge.symbol).second)
       continue;
@@ -900,8 +901,8 @@ void readFunctions(raw_ostream &os, const IntentionIR &s,
       os << "}\n";
     }
   }
-  const auto &batch =
-      *llvm::find_if(interfaces, [](auto &b) { return b.kind == "batch"; });
+  const auto &batch = *llvm::find_if(
+      interfaces, [](auto &b) { return b.kind == IntentionBridgeKind::Batch; });
   os << "extern \"C\" void " << batch.symbol << "("
      << intentionCppArguments(batch.arguments) << ") {\n";
   for (auto item : llvm::enumerate(reads)) {
@@ -1002,7 +1003,7 @@ std::string circt::ExportCpp::intentionExecutionCpp(
       if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
           op.kind == "CamQueryOp")
         os << intentionQueryCpp(s, op, *llvm::find_if(bridges, [&](auto &b) {
-                                  return b.kind == "query" &&
+                                  return b.kind == IntentionBridgeKind::Query &&
                                          b.op == int64_t(op.id);
                                 }));
     cycleFunction(os, s, bridges.back());

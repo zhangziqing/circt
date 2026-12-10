@@ -101,9 +101,36 @@ def CamQueryOp : StorageOperation<"cam_query",
          DenseI64ArrayAttr:$result_ids, ArrayAttr:$result_signals),
     (outs Variadic<AnyType>:$values)>;
 
-def BridgeOp : IntentionOp<"bridge"> {
-  let summary = "An existing logical SV bridge request";
-  let arguments = (ins StrAttr:$kind, I64Attr:$storage);
+def BridgeReadOp : IntentionOp<"bridge_read"> {
+  let summary = "A scalar Storage read bridge request";
+  let arguments = (ins I64Attr:$storage, I64Attr:$op, I64Attr:$width);
+  let hasVerifier = 1;
+}
+
+def BridgeReadFieldOp : IntentionOp<"bridge_read_field"> {
+  let summary = "A field Storage read bridge request";
+  let arguments = (ins I64Attr:$storage, I64Attr:$op, I64Attr:$width);
+  let hasVerifier = 1;
+}
+
+def BridgeBatchOp : IntentionOp<"bridge_batch"> {
+  let summary = "A batched Storage read bridge request";
+  let arguments = (ins I64Attr:$storage, DenseI64ArrayAttr:$widths);
+  let hasVerifier = 1;
+}
+
+def BridgeQueryOp : IntentionOp<"bridge_query"> {
+  let summary = "A captured function query bridge request";
+  let arguments = (ins I64Attr:$storage, I64Attr:$op, I64Attr:$function,
+    DenseI64ArrayAttr:$parameters, DenseI64ArrayAttr:$results,
+    BoolAttr:$overflow);
+  let hasVerifier = 1;
+}
+
+def BridgeCycleOp : IntentionOp<"bridge_cycle"> {
+  let summary = "A Storage cycle bridge request";
+  let arguments = (ins I64Attr:$storage, ArrayAttr:$ports, ArrayAttr:$guards);
+  let hasVerifier = 1;
 }
 
 #endif
