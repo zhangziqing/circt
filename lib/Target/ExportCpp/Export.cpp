@@ -4,11 +4,14 @@
 #include "IntentionIR.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
-#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/ToolOutputFile.h"
 #include <limits>
 #include <set>
 #include <tuple>
@@ -18,7 +21,8 @@ using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
 
-static Expected<json::Object> intentionBridge(const json::Value &request);
+static Expected<IntentionBridge>
+readIntentionBridge(intention::BridgeOp request);
 static Expected<std::vector<IntentionBridge>>
 prepareIntentionInterfaces(const IntentionIR &storage);
 
@@ -203,9 +207,9 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
                        planPhysicalLayout(*analysis), os);
 }
 
-static Expected<json::Object> compileIntentionIR(ArrayRef<IntentionIR> models,
-                                                 IntentionCompiler compile) {
-  json::Object files;
+static Expected<std::map<std::string, std::string>>
+compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile) {
+  std::map<std::string, std::string> files;
   std::map<uint64_t, const IntentionFunction *> functions;
   std::set<uint64_t> predicates;
   std::vector<std::vector<IntentionBridge>> interfaces;
@@ -243,7 +247,6 @@ static Expected<json::Object> compileIntentionIR(ArrayRef<IntentionIR> models,
       return source.takeError();
     auto path = "storage_functions/function_" + std::to_string(f.id) + ".hpp";
     files[path] = std::move(*source);
-    files["function-" + std::to_string(f.id) + ".chirrtl.fir"] = f.body;
   }
   if (!functions.empty())
     files["storage_functions.hpp"] =
@@ -257,40 +260,76 @@ static Expected<json::Object> compileIntentionIR(ArrayRef<IntentionIR> models,
 }
 
 mlir::LogicalResult circt::ExportCpp::exportCppStorage(
-    StringRef input, raw_ostream &os, IntentionCompiler compile,
-    MLIRContext &context, IntentionImporter import) {
-  auto value = json::parse(input);
-  if (!value)
-    return emitError(UnknownLoc::get(&context), toString(value.takeError()));
-  if (auto *object = value->getAsObject())
-    if (auto *request = object->get("bridge")) {
-      auto bridge = intentionBridge(*request);
-      if (!bridge)
-        return emitError(UnknownLoc::get(&context),
-                         toString(bridge.takeError()));
-      os << formatv("{0:2}", json::Value(std::move(*bridge)));
-      return mlir::success();
+    ModuleOp module, StringRef directory, StringRef sourceDirectory,
+    IntentionCompiler compile, IntentionImporter import) {
+  if (directory.empty())
+    return module.emitError("Storage compilation requires --cpp-storage-dir");
+  std::map<std::string, std::string> files;
+  auto bridges = module.getOps<intention::BridgeOp>();
+  if (!bridges.empty()) {
+    if (!llvm::hasSingleElement(bridges) ||
+        module.getBody()->getOperations().size() != 1)
+      return module.emitError("a bridge request must be the only operation");
+    auto request = *bridges.begin();
+    auto bridge = readIntentionBridge(request);
+    if (!bridge)
+      return request.emitError(toString(bridge.takeError()));
+    files[bridge->name + ".sv"] = emitIntentionBridge(*bridge, bridge->name);
+    OpBuilder builder(module.getContext());
+    request->setAttr("name", builder.getStringAttr(bridge->name));
+    request->setAttr("words", builder.getI64IntegerAttr(bridge->packing.words));
+    SmallVector<int64_t> widths, offsets;
+    for (auto field : bridge->packing.fields) {
+      widths.push_back(field.width);
+      offsets.push_back(field.offset);
     }
-  auto models = importIntentionJson(*value, context, import);
-  if (!models)
-    return emitError(UnknownLoc::get(&context), toString(models.takeError()));
-  auto files = compileIntentionIR(*models, compile);
-  if (!files)
-    return emitError(UnknownLoc::get(&context), toString(files.takeError()));
-  auto addDescriptor = [&](const json::Value &descriptor) {
-    const auto id =
-        descriptor.getAsObject()->getObject("id")->getInteger("value");
-    (*files)["storage-" + std::to_string(*id) + ".json"] =
-        formatv("{0:2}", descriptor).str();
-  };
-  if (auto *array = value->getAsArray())
-    for (auto &descriptor : *array)
-      addDescriptor(descriptor);
-  else
-    addDescriptor(*value);
-  os << formatv("{0:2}",
-                json::Value(json::Object{{"files", std::move(*files)}}));
-  return mlir::success();
+    request->setAttr("field_widths", builder.getDenseI64ArrayAttr(widths));
+    request->setAttr("field_offsets", builder.getDenseI64ArrayAttr(offsets));
+    request->setAttrs(builder.getDictionaryAttr(
+        {builder.getNamedAttr("kind", request.getKindAttr()),
+         builder.getNamedAttr("storage", request.getStorageAttr()),
+         builder.getNamedAttr("name", request->getAttr("name")),
+         builder.getNamedAttr("words", request->getAttr("words")),
+         builder.getNamedAttr("field_widths", request->getAttr("field_widths")),
+         builder.getNamedAttr("field_offsets",
+                              request->getAttr("field_offsets"))}));
+    raw_string_ostream stream(files["bridge.mlir"]);
+    module.print(stream, OpPrintingFlags().enableDebugInfo());
+  } else {
+    for (auto &op : *module.getBody())
+      if (!isa<intention::StorageOp>(op))
+        return op.emitError("expected captured Intention Storage contract");
+    if (failed(resolveIntentionBodies(module, sourceDirectory, import)))
+      return failure();
+    auto models = readIntentionIR(module);
+    if (!models)
+      return module.emitError(toString(models.takeError()));
+    auto compiled = compileIntentionIR(*models, compile);
+    if (!compiled)
+      return module.emitError(toString(compiled.takeError()));
+    files = std::move(*compiled);
+    raw_string_ostream stream(files["intention.mlir"]);
+    module.print(stream, OpPrintingFlags().enableDebugInfo());
+  }
+  // Finish all compilation before publishing any of the requested artifacts.
+  for (auto &[name, source] : files) {
+    SmallString<256> path(directory);
+    sys::path::append(path, name);
+    if (auto error = sys::fs::create_directories(sys::path::parent_path(path)))
+      return module.emitError("cannot create artifact directory: ")
+             << error.message();
+    std::error_code error;
+    ToolOutputFile output(path, error, sys::fs::OF_Text);
+    if (error)
+      return module.emitError("cannot write artifact: ")
+             << path << ": " << error.message();
+    output.os() << source;
+    output.os().flush();
+    if (output.os().has_error())
+      return module.emitError("failed writing artifact: ") << path;
+    output.keep();
+  }
+  return success();
 }
 
 IntentionResultPacking::IntentionResultPacking(ArrayRef<unsigned> widths) {
@@ -325,23 +364,6 @@ storageExpandedPorts(ArrayRef<IntentionPort> ports) {
   return result;
 }
 
-namespace circt::ExportCpp {
-bool fromJSON(const json::Value &value, IntentionPort &port, json::Path path) {
-  json::ObjectMapper map(value, path);
-  int64_t width = 0;
-  if (!map || !map.map("name", port.name) || !map.map("width", width))
-    return false;
-  if (width <= 0 || width > std::numeric_limits<int>::max() ||
-      port.name.empty() ||
-      (!isAlpha(port.name.front()) && port.name.front() != '_') ||
-      !llvm::all_of(port.name, [](char c) { return isAlnum(c) || c == '_'; })) {
-    path.report("invalid Storage port name or width");
-    return false;
-  }
-  port.width = width;
-  return true;
-}
-} // namespace circt::ExportCpp
 // Pin binding order is frontend metadata; positional DPI order is
 // backend-owned.
 static std::vector<IntentionPort>
@@ -404,36 +426,6 @@ intentionCyclePorts(const IntentionIR &storage) {
   return orderCyclePorts(std::move(ports));
 }
 
-static bool parseIntentionBridge(const json::Value &value,
-                                 IntentionBridge &bridge, json::Path path) {
-  json::ObjectMapper map(value, path);
-  const auto id = [&](StringRef key, int64_t &out, bool optional = false) {
-    auto *object = value.getAsObject();
-    auto *field = object ? object->get(key) : nullptr;
-    if (!field && optional)
-      return true;
-    if (field) {
-      if (auto text = field->getAsString()) {
-        if (!text->getAsInteger(10, out))
-          return true;
-      } else if (auto number = field->getAsInteger()) {
-        out = *number;
-        return true;
-      }
-    }
-    path.field(key).report("expected Storage integer identity");
-    return false;
-  };
-  return map && map.map("kind", bridge.kind) && id("storage", bridge.storage) &&
-         id("op", bridge.op, true) && id("function", bridge.function, true) &&
-         map.mapOptional("width", bridge.width) &&
-         map.mapOptional("count", bridge.count) &&
-         map.mapOptional("overflow", bridge.overflow) &&
-         map.mapOptional("parameters", bridge.parameters) &&
-         map.mapOptional("results", bridge.results) &&
-         map.mapOptional("ports", bridge.ports) &&
-         map.mapOptional("guards", bridge.guards);
-}
 static Error validateIntentionBridgeRequest(IntentionBridge &bridge) {
   auto positive = [](int64_t width) {
     return width > 0 && width <= std::numeric_limits<int>::max();
@@ -551,38 +543,79 @@ prepareIntentionBridge(IntentionBridge bridge) {
   }
   return bridge;
 }
-static Expected<json::Object> intentionBridge(const json::Value &request) {
+static Expected<IntentionBridge>
+readIntentionBridge(intention::BridgeOp request) {
   IntentionBridge bridge;
-  json::Path::Root path;
-  if (!parseIntentionBridge(request, bridge, path))
-    return path.getError();
+  bridge.kind = request.getKind().str();
+  bridge.storage = request.getStorageAttr().getInt();
+  auto integer = [&](StringRef key, int64_t &value) {
+    if (auto attr = request->getAttr(key)) {
+      auto number = dyn_cast<IntegerAttr>(attr);
+      if (!number || !number.getValue().isSignedIntN(64))
+        return false;
+      value = number.getInt();
+    }
+    return true;
+  };
+  auto array = [&](StringRef key, std::vector<int64_t> &values) {
+    if (auto attr = request->getAttr(key)) {
+      auto numbers = dyn_cast<DenseI64ArrayAttr>(attr);
+      if (!numbers)
+        return false;
+      values.assign(numbers.asArrayRef().begin(), numbers.asArrayRef().end());
+    }
+    return true;
+  };
+  if (!integer("op", bridge.op) || !integer("function", bridge.function) ||
+      !integer("width", bridge.width) || !integer("count", bridge.count) ||
+      !array("parameters", bridge.parameters) ||
+      !array("results", bridge.results))
+    return createStringError(inconvertibleErrorCode(),
+                             "invalid Storage bridge integer attributes");
+  if (auto attr = request->getAttr("overflow")) {
+    auto flag = dyn_cast<BoolAttr>(attr);
+    if (!flag)
+      return createStringError(inconvertibleErrorCode(),
+                               "invalid Storage overflow flag");
+    bridge.overflow = flag.getValue();
+  }
+  if (auto attr = request->getAttr("ports")) {
+    auto ports = dyn_cast<ArrayAttr>(attr);
+    if (!ports)
+      return createStringError(inconvertibleErrorCode(),
+                               "expected Storage bridge port array");
+    for (auto item : ports) {
+      auto port = dyn_cast<DictionaryAttr>(item);
+      auto name = port ? port.getAs<StringAttr>("name") : StringAttr();
+      auto width = port ? port.getAs<IntegerAttr>("width") : IntegerAttr();
+      if (!name || name.getValue().empty() || !width ||
+          !width.getValue().isSignedIntN(64) || width.getInt() <= 0 ||
+          width.getInt() > std::numeric_limits<int>::max() ||
+          (!isAlpha(name.getValue().front()) &&
+           name.getValue().front() != '_') ||
+          !llvm::all_of(name.getValue(),
+                        [](char c) { return isAlnum(c) || c == '_'; }))
+        return createStringError(inconvertibleErrorCode(),
+                                 "invalid Storage port name or width");
+      bridge.ports.push_back({name.getValue().str(), unsigned(width.getInt())});
+    }
+  }
+  if (auto attr = request->getAttr("guards")) {
+    auto guards = dyn_cast<ArrayAttr>(attr);
+    if (!guards)
+      return createStringError(inconvertibleErrorCode(),
+                               "expected Storage guard array");
+    for (auto item : guards) {
+      auto name = dyn_cast<StringAttr>(item);
+      if (!name)
+        return createStringError(inconvertibleErrorCode(),
+                                 "invalid Storage guard name");
+      bridge.guards.push_back(name.getValue().str());
+    }
+  }
   if (auto error = validateIntentionBridgeRequest(bridge))
     return std::move(error);
-  auto prepared = prepareIntentionBridge(std::move(bridge));
-  if (!prepared)
-    return prepared.takeError();
-  auto &packing = prepared->packing;
-  json::Array fields;
-  for (auto &field : packing.fields)
-    fields.push_back(
-        json::Object{{"width", field.width}, {"offset", field.offset}});
-  return json::Object{
-      {"name", prepared->name},
-      {"source", emitIntentionBridge(*prepared, prepared->name)},
-      {"words", packing.words},
-      {"fields", std::move(fields)}};
-}
-mlir::LogicalResult
-circt::ExportCpp::exportCppStorageABI(StringRef input, raw_ostream &os,
-                                      MLIRContext &context) {
-  auto json = json::parse(input);
-  if (!json)
-    return emitError(UnknownLoc::get(&context), toString(json.takeError()));
-  auto bridge = intentionBridge(*json);
-  if (!bridge)
-    return emitError(UnknownLoc::get(&context), toString(bridge.takeError()));
-  os << formatv("{0:2}", json::Value(std::move(*bridge)));
-  return mlir::success();
+  return prepareIntentionBridge(std::move(bridge));
 }
 
 static Expected<std::vector<IntentionBridge>>

@@ -10,7 +10,7 @@ add_circt_translation_library(CIRCTExportCpp
   Export.cpp
   CppEmitter.cpp
   IntentionAnalysis.cpp
-  IntentionJsonImporter.cpp
+  IntentionMLIR.cpp
   SVEmitter.cpp
   Entry.cpp
 
@@ -21,6 +21,7 @@ add_circt_translation_library(CIRCTExportCpp
   CIRCTComb
   CIRCTFIRRTL
   CIRCTHW
+  CIRCTIntention
   MLIRIR
   MLIRTranslateLib
   MLIRTransforms

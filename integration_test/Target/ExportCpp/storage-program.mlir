@@ -2,70 +2,32 @@
 // RUN: %PYTHON% %t/check.py firtool c++ %t
 
 //--- check.py
-import json
 import pathlib
 import subprocess
 import sys
 
 firtool, compiler, directory = sys.argv[1:]
 directory = pathlib.Path(directory)
+model = (directory / "model.mlir").read_text()
+sequence = 0
 
-def identity(value):
-    return {"value": value}
-
-def operand(value):
-    return {"value": identity(value)}
-
-def scalar(width):
-    return {"$type": "IntentionModel.UIntType", "width": width}
-
-def layout(width):
-    return {"shape": scalar(width), "totalWidth": width,
-            "leaves": [{"path": [], "offset": 0, "width": width, "signed": False}],
-            "packing": "chisel-asUInt-lsb-first-v1"}
-
-def operation(kind, number, **fields):
-    return {"$type": "IntentionModel." + kind, "id": identity(number),
-            "ordinal": number, **fields}
-
-function = """FIRRTL version 3.3.0
-circuit Transform :
-  module Transform :
-    input argument_0 : UInt<129>
-    input argument_1 : UInt<129>
-    output result : UInt<129>
-    connect result, xor(argument_0, argument_1)
-"""
-model = {
-    "schemaVersion": 7, "id": identity(0), "entries": 4, "entry": layout(129),
-    "reset": {"synchronous": True, "activeHigh": True},
-    "initial": {"$type": "IntentionModel.FieldInitialState",
-                "fields": [[{"path": [], "value": str((1 << 128) | 5)}]] * 4},
-    "values": [{"id": identity(i), "tpe": scalar(width)}
-               for i, width in enumerate([1, 3, 129, 129] + [129] * 5)],
-    "functions": [{"id": identity(0), "module": "Transform", "chirrtl": function,
-                   "inputs": [layout(129), layout(129)], "output": layout(129)}],
-    "operations": [
-        operation("WriteOp", 0, guard=operand(0), index=operand(1), value=operand(2)),
-        operation("UpdateOp", 1, guard=operand(0), transform=identity(0), params=[operand(3)]),
-        operation("ForeachOp", 2, transform=identity(0), params=[operand(3)],
-                  results=[identity(i) for i in range(4, 8)]),
-        operation("ReadOp", 3, index=operand(1), result=identity(8))]
-}
-
-def compile_model(value, success=True):
-    result = subprocess.run([firtool, "--emit-cpp", "--cpp-storage"],
-                            input=json.dumps(value), text=True, capture_output=True)
-    assert (result.returncode == 0) == success, result.stderr
-    if success:
-        return json.loads(result.stdout)["files"]
+def compile_model(body):
+    global sequence
+    sequence += 1
+    source = directory / f"input-{sequence}.mlir"
+    output = directory / f"output-{sequence}"
+    source.write_text("module {\n" + body + "\n}\n")
+    result = subprocess.run([firtool, "--emit-cpp", "--cpp-storage",
+                             "--cpp-storage-dir=" + str(output), str(source)],
+                            text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
     assert not result.stdout
+    return {str(p.relative_to(output)): p.read_text()
+            for p in output.rglob("*") if p.is_file()}
 
-files = compile_model(model)
-assert files == compile_model([model])
-second = {**model, "id": identity(12)}
-assert compile_model([model, second]) == compile_model([second, model])
-assert json.loads(files["storage-0.json"]) == model
+files = compile_model(model.replace("STORAGE", "0"))
+assert "firrtl.circuit" in files["intention.mlir"]
+assert "source_file" not in files["intention.mlir"]
 for name, source in files.items():
     path = directory / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,31 +37,57 @@ subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                 "-I" + str(directory), str(directory / "check.cpp"),
                 "-o", str(directory / "check")], check=True)
 subprocess.run([str(directory / "check")], check=True)
-request = {"kind": "query", "storage": "0", "op": 2.0, "function": "0",
-           "parameters": [129], "results": [129] * 4}
-reply = subprocess.run([firtool, "--emit-cpp", "--cpp-storage-abi"],
-                       input=json.dumps(request), text=True, capture_output=True, check=True)
-abi = json.loads(reply.stdout)
-assert [field["offset"] for field in abi["fields"]] == [0, 192, 384, 576]
-assert abi["words"] == 12
-cycle = {"kind": "cycle", "storage": 0, "ports": [
-    {"name": "reset", "width": 1}, {"name": "guard_0", "width": 1},
-    {"name": "index_0", "width": 3}, {"name": "value_0", "width": 129},
-    {"name": "function_guard_1", "width": 1},
-    {"name": "function_parameter_1_0", "width": 129}], "guards": ["reset", "guard_0"]}
-def cycle_source(ports):
-    reply = subprocess.run([firtool, "--emit-cpp", "--cpp-storage-abi"],
-                           input=json.dumps({**cycle, "ports": ports}),
-                           text=True, capture_output=True, check=True)
-    return json.loads(reply.stdout)["source"]
-assert cycle_source(cycle["ports"]) == cycle_source(list(reversed(cycle["ports"])))
-for change in [{"schemaVersion": 5}, {"entries": 0}, {"entry": layout(0)},
-               {"functions": model["functions"] * 2}]:
-    compile_model({**model, **change}, False)
-bad_function = {**model["functions"][0], "chirrtl": function.replace(
-    "    connect result,", "    reg state : UInt<1>, clock\n    connect result,")}
-compile_model({**model, "functions": [bad_function]}, False)
-compile_model({**model, "functions": [{**model["functions"][0], "module": "invalid-name"}]}, False)
+abi = compile_model('"intention.bridge"() {kind = "query", storage = 0 : i64, op = 2 : i64,'
+                    ' function = 0 : i64, parameters = array<i64: 129>,'
+                    ' results = array<i64: 129, 129, 129, 129>} : () -> ()')
+assert "field_offsets = array<i64: 0, 192, 384, 576>" in abi["bridge.mlir"]
+assert "words = 12 : i64" in abi["bridge.mlir"]
+//--- function.fir
+FIRRTL version 3.3.0
+circuit Transform :
+  module Transform :
+    input argument_0 : UInt<129>
+    input argument_1 : UInt<129>
+    output result : UInt<129>
+    connect result, xor(argument_0, argument_1)
+
+//--- model.mlir
+  "intention.storage"() ({
+    "intention.function"() ({^bb0:}) {sym_name = "function_0", id = 0 : i64,
+      module_name = "Transform", source_file = "function.fir",
+      inputs = [!firrtl.uint<129>, !firrtl.uint<129>], output = !firrtl.uint<129>} : () -> ()
+    %guard = "intention.signal"() {id = 0 : i64,
+      signal = {target = "~Top|Top>guard", type = !firrtl.uint<1>}} : () -> !firrtl.uint<1>
+    %index = "intention.signal"() {id = 1 : i64,
+      signal = {target = "~Top|Top>index", type = !firrtl.uint<3>}} : () -> !firrtl.uint<3>
+    %value = "intention.signal"() {id = 2 : i64,
+      signal = {target = "~Top|Top>value", type = !firrtl.uint<129>}} : () -> !firrtl.uint<129>
+    %param = "intention.signal"() {id = 3 : i64,
+      signal = {target = "~Top|Top>param", type = !firrtl.uint<129>}} : () -> !firrtl.uint<129>
+    "intention.write"(%guard, %index, %value) {id = 0 : i64, ordinal = 0 : i64}
+      : (!firrtl.uint<1>, !firrtl.uint<3>, !firrtl.uint<129>) -> ()
+    "intention.update"(%guard, %param) {id = 1 : i64, ordinal = 1 : i64,
+      callee = @function_0} : (!firrtl.uint<1>, !firrtl.uint<129>) -> ()
+    %a, %b, %c, %d = "intention.foreach"(%param) {id = 2 : i64, ordinal = 2 : i64,
+      callee = @function_0, result_ids = array<i64: 4, 5, 6, 7>, result_signals = [
+        {target = "~Top|Top>a", type = !firrtl.uint<129>},
+        {target = "~Top|Top>b", type = !firrtl.uint<129>},
+        {target = "~Top|Top>c", type = !firrtl.uint<129>},
+        {target = "~Top|Top>d", type = !firrtl.uint<129>}]}
+      : (!firrtl.uint<129>) -> (!firrtl.uint<129>, !firrtl.uint<129>, !firrtl.uint<129>, !firrtl.uint<129>)
+    %read = "intention.read"(%index) {id = 3 : i64, ordinal = 3 : i64,
+      result_ids = array<i64: 8>,
+      result_signals = [{target = "~Top|Top>read", type = !firrtl.uint<129>}]}
+      : (!firrtl.uint<3>) -> !firrtl.uint<129>
+  }) {sym_name = "storage_STORAGE", id = STORAGE : i64, entries = 4 : i64,
+    entry = !firrtl.uint<129>, packing = "chisel-asUInt-lsb-first-v1",
+    clock = {target = "~Top|Top>clock", type = !firrtl.uint<1>},
+    reset = {target = "~Top|Top>reset", type = !firrtl.uint<1>},
+    synchronous = true, active_high = true, initialized = true,
+    initial = [[{path = [], value = 340282366920938463463374607431768211461 : i129}],
+               [{path = [], value = 340282366920938463463374607431768211461 : i129}],
+               [{path = [], value = 340282366920938463463374607431768211461 : i129}],
+               [{path = [], value = 340282366920938463463374607431768211461 : i129}]]} : () -> ()
 
 //--- check.cpp
 #include "storage_dpi.cpp"

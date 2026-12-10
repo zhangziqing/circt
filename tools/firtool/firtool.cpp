@@ -24,6 +24,7 @@
 #include "circt/Dialect/HW/HWDialect.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/HW/HWPasses.h"
+#include "circt/Dialect/Intention/IntentionDialect.h"
 #include "circt/Dialect/LTL/LTLDialect.h"
 #include "circt/Dialect/OM/OMDialect.h"
 #include "circt/Dialect/OM/OMOps.h"
@@ -204,12 +205,16 @@ static cl::opt<bool>
                  cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool>
     cppIntention("cpp-storage",
-                 cl::desc("Compile captured Storage descriptors from JSON"),
-                 cl::init(false), cl::cat(mainCategory));
+    cl::desc("Compile captured Intention dialect Storage contracts"),
+    cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool>
     cppIntentionABI("cpp-storage-abi",
-                    cl::desc("Generate a Storage simulation bridge from JSON"),
-                    cl::init(false), cl::cat(mainCategory));
+    cl::desc("Compile a Storage bridge expressed in the Intention dialect"),
+    cl::init(false), cl::cat(mainCategory));
+static cl::opt<std::string> cppIntentionDirectory(
+    "cpp-storage-dir",
+    cl::desc("Output directory for Intention compilation artifacts"),
+    cl::init(""), cl::cat(mainCategory));
 static cl::opt<bool> cppIntentionLayout(
     "cpp-storage-layout",
     cl::desc("Generate one shared layout from Storage context IR"),
@@ -408,33 +413,23 @@ static LogicalResult processBuffer(
     TimingScope &ts, llvm::SourceMgr &sourceMgr,
     std::optional<std::unique_ptr<llvm::ToolOutputFile>> &outputFile) {
 
-  if (cppIntention) {
+  if (cppIntention || cppIntentionABI) {
     if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout ||
-        cppIntentionABI)
+        (cppIntention && cppIntentionABI))
       return emitError(
           UnknownLoc::get(&context),
           "Storage compilation requires --emit-cpp without other C++ modes");
+    auto module = parseSourceFile<ModuleOp>(sourceMgr, &context);
+    if (!module)
+      return failure();
     return ExportCpp::exportCppStorage(
-        sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
-        (*outputFile)->os(),
-        [&](ModuleOp module, ExportCpp::IntentionCompileKind kind) {
-          return compileIntentionCircuit(module, firtoolOptions, ts, kind);
+        *module, cppIntentionDirectory, sys::path::parent_path(inputFilename),
+        [&](ModuleOp callback, ExportCpp::IntentionCompileKind kind) {
+          return compileIntentionCircuit(callback, firtoolOptions, ts, kind);
         },
-        context,
         [&](StringRef input) {
           return importIntentionCircuit(context, ts, input);
         });
-  }
-
-  if (cppIntentionABI) {
-    if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout ||
-        cppDisableFilter)
-      return emitError(
-          UnknownLoc::get(&context),
-          "Storage ABI requires --emit-cpp without other C++ modes");
-    return ExportCpp::exportCppStorageABI(
-        sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())->getBuffer(),
-        (*outputFile)->os(), context);
   }
 
   // Add the annotation file if one was explicitly specified.
@@ -730,7 +725,7 @@ static LogicalResult executeFirtool(MLIRContext &context,
   // Figure out the input format if unspecified.
   if (inputFormat == InputUnspecified) {
     if (cppIntention || cppIntentionABI)
-      inputFormat = InputFIRFile;
+      inputFormat = InputMLIRFile;
     else if (StringRef(inputFilename).ends_with(".fir"))
       inputFormat = InputFIRFile;
     else if (StringRef(inputFilename).ends_with(".mlir") ||
@@ -774,7 +769,8 @@ static LogicalResult executeFirtool(MLIRContext &context,
   context.loadDialect<chirrtl::CHIRRTLDialect, firrtl::FIRRTLDialect,
                       hw::HWDialect, comb::CombDialect, seq::SeqDialect,
                       om::OMDialect, sv::SVDialect, verif::VerifDialect,
-                      ltl::LTLDialect, debug::DebugDialect>();
+                      ltl::LTLDialect, debug::DebugDialect,
+                      intention::IntentionDialect>();
 
   // Process the input.
   if (failed(processInput(context, firtoolOptions, ts, std::move(input),

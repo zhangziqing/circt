@@ -3,10 +3,10 @@
 #define CIRCT_EXPORTCPP_INTENTION_IR_H
 
 #include "Entry.h"
+#include "circt/Dialect/Intention/IntentionOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/JSON.h"
 #include <map>
 #include <string>
 #include <vector>
@@ -14,7 +14,7 @@
 namespace circt::ExportCpp {
 struct IntentionFunction {
   uint64_t id = 0;
-  std::string module, body;
+  std::string module;
   mlir::OwningOpRef<mlir::ModuleOp> ir;
   std::vector<EntryLayout> inputs;
   EntryLayout output;
@@ -36,6 +36,7 @@ struct IntentionIR {
   IntentionIR &operator=(IntentionIR &&) = default;
   IntentionIR(const IntentionIR &) = delete;
   IntentionIR &operator=(const IntentionIR &) = delete;
+  intention::StorageOp operation;
   uint64_t id = 0;
   unsigned entries = 0;
   bool initialized = false;
@@ -46,9 +47,11 @@ struct IntentionIR {
   std::vector<IntentionReset> resets;
 };
 
-llvm::Expected<std::vector<IntentionIR>>
-importIntentionJson(const llvm::json::Value &input, mlir::MLIRContext &context,
-                    IntentionImporter import);
+/// Derived emitter view; the dialect remains the authoritative contract.
+llvm::Expected<std::vector<IntentionIR>> readIntentionIR(mlir::ModuleOp module);
+mlir::LogicalResult resolveIntentionBodies(mlir::ModuleOp module,
+                                           llvm::StringRef directory,
+                                           IntentionImporter import);
 EntryField intentionMember(const EntryLayout &shape, llvm::StringRef path);
 } // namespace circt::ExportCpp
 #endif

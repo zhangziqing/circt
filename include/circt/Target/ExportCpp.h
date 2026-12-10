@@ -29,18 +29,14 @@ using IntentionCompiler = llvm::function_ref<llvm::Expected<std::string>(
 using IntentionImporter =
     llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>(llvm::StringRef)>;
 
-/// Compile captured Storage programs into an artifact bundle, or prepare a
-/// logical bridge request wrapped in a "bridge" member through the same ABI.
-mlir::LogicalResult exportCppStorage(llvm::StringRef input,
-                                     llvm::raw_ostream &os,
+/// Compile existing IntentionIR contracts represented by Intention dialect ops.
+/// Source callback files are resolved into FIRRTL regions before analysis.
+/// Artifacts are written directly to directory after successful compilation.
+mlir::LogicalResult exportCppStorage(mlir::ModuleOp module,
+                                     llvm::StringRef directory,
+                                     llvm::StringRef sourceDirectory,
                                      IntentionCompiler compile,
-                                     mlir::MLIRContext &context,
                                      IntentionImporter import);
-
-/// Compatibility entry point for standalone logical bridge requests.
-mlir::LogicalResult exportCppStorageABI(llvm::StringRef input,
-                                        llvm::raw_ostream &os,
-                                        mlir::MLIRContext &context);
 
 /// Emit the shared layout and state for a Storage context.
 mlir::LogicalResult exportCppLayout(mlir::ModuleOp module,

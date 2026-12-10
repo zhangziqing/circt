@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Entry.h"
+#include "IntentionIR.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
@@ -206,4 +207,11 @@ std::optional<EntryField> EntryLayout::member(llvm::StringRef path) const {
   }
   result.width = *firrtl::getBitWidth(result.type);
   return result;
+}
+
+EntryField circt::ExportCpp::intentionMember(const EntryLayout &shape,
+                                             StringRef path) {
+  auto field = shape.member(path);
+  assert(field && "validated Storage field");
+  return *field;
 }
