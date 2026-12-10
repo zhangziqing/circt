@@ -19,13 +19,18 @@ static EntryLayout layout(Type type) {
   assert(succeeded(value) && "verified Intention logical type");
   return std::move(*value);
 }
-static uint64_t identity(Value value) {
-  auto *owner = value.getDefiningOp();
-  if (isa<intention::SignalOp, intention::ConstantOp>(owner))
-    return owner->getAttrOfType<IntegerAttr>("id").getInt();
-  auto result = cast<OpResult>(value);
-  return owner->getAttrOfType<DenseI64ArrayAttr>(
-      "result_ids")[result.getResultNumber()];
+unsigned ExportCpp::intentionWidth(Value value) {
+  return *firrtl::getBitWidth(cast<firrtl::FIRRTLBaseType>(value.getType()));
+}
+uint64_t IntentionOperation::getId() const {
+  return operation->getAttrOfType<IntegerAttr>("id").getInt();
+}
+intention::FunctionOp IntentionOperation::getFunction() const {
+  auto callee = operation->getAttrOfType<FlatSymbolRefAttr>("callee");
+  if (!callee)
+    return {};
+  return cast<intention::FunctionOp>(
+      SymbolTable::lookupSymbolIn(operation->getParentOp(), callee));
 }
 LogicalResult ExportCpp::resolveIntentionBodies(ModuleOp module,
                                                 StringRef directory,
@@ -116,64 +121,31 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
     for (auto &op : storage.getBody().front()) {
       if (isa<intention::FunctionOp>(op))
         continue;
-      for (auto value : op.getResults())
-        model.values.emplace(identity(value), layout(value.getType()));
       if (isa<intention::SignalOp, intention::ConstantOp>(op))
         continue;
       IntentionOperation operation;
-      operation.id = op.getAttrOfType<IntegerAttr>("id").getInt();
+      operation.operation = &op;
       operation.path = op.getAttrOfType<ArrayAttr>("field_path");
       auto operands = op.getOperands();
-      if (isa<intention::ReadOp>(op))
-        operation.kind = "ReadOp";
-      if (isa<intention::ReadFieldOp>(op))
-        operation.kind = "ReadFieldOp";
-      if (isa<intention::WriteOp>(op))
-        operation.kind = "WriteOp";
-      if (isa<intention::WriteFieldOp>(op))
-        operation.kind = "WriteFieldOp";
-      if (isa<intention::UpdateOp>(op))
-        operation.kind = "UpdateOp";
-      if (isa<intention::UpdateFieldOp>(op))
-        operation.kind = "UpdateFieldOp";
-      if (isa<intention::ForeachOp>(op))
-        operation.kind = "ForeachOp";
-      if (isa<intention::ForeachFieldOp>(op))
-        operation.kind = "ForeachFieldOp";
-      if (isa<intention::CamWriteOp>(op))
-        operation.kind = "CamWriteOp";
-      if (isa<intention::CamQueryOp>(op))
-        operation.kind = "CamQueryOp";
       if (isa<intention::WriteOp, intention::WriteFieldOp, intention::UpdateOp,
               intention::UpdateFieldOp, intention::CamWriteOp>(op)) {
-        operation.guard = identity(operands.front());
         operands = operands.drop_front();
       }
       if (isa<intention::ReadOp, intention::ReadFieldOp, intention::WriteOp,
               intention::WriteFieldOp>(op)) {
-        operation.index = identity(operands.front());
+        operation.index = operands.front();
         operands = operands.drop_front();
       }
       if (isa<intention::WriteOp, intention::WriteFieldOp,
               intention::CamWriteOp>(op)) {
-        operation.value = identity(operands.front());
+        operation.value = operands.front();
         operands = operands.drop_front();
       }
-      if (auto callee = op.getAttrOfType<FlatSymbolRefAttr>("callee")) {
-        auto callback = cast<intention::FunctionOp>(
-            SymbolTable::lookupSymbolIn(storage, callee));
-        operation.function = callback.getId();
-      }
       if (auto query = dyn_cast<intention::CamQueryOp>(op)) {
-        operation.query = query.getQuery().str();
-        operation.maxHits = query.getMaxHits();
         if (query.getHasEnable())
           operands = operands.drop_front();
       }
-      for (auto operand : operands)
-        operation.parameters.push_back(identity(operand));
-      for (auto result : op.getResults())
-        operation.results.push_back(identity(result));
+      operation.parameters.append(operands.begin(), operands.end());
       model.operations.push_back(std::move(operation));
     }
     models.push_back(std::move(model));

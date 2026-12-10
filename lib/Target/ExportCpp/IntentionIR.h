@@ -19,12 +19,15 @@ struct IntentionFunction {
   std::vector<EntryLayout> inputs;
   EntryLayout output;
 };
+/// Emitter facts retain their source operation and SSA operands.
 struct IntentionOperation {
-  uint64_t id = 0, function = 0, guard = 0, index = 0, value = 0;
-  std::string kind, query;
+  mlir::Operation *operation = nullptr;
   mlir::ArrayAttr path;
-  unsigned maxHits = 0;
-  std::vector<uint64_t> parameters, results;
+  mlir::Value index, value;
+  llvm::SmallVector<mlir::Value> parameters;
+
+  uint64_t getId() const;
+  intention::FunctionOp getFunction() const;
 };
 struct IntentionReset {
   unsigned index = 0;
@@ -42,7 +45,6 @@ struct IntentionIR {
   unsigned entries = 0;
   bool initialized = false;
   EntryLayout entry;
-  std::map<uint64_t, EntryLayout> values;
   std::vector<IntentionFunction> functions;
   std::vector<IntentionOperation> operations;
   std::vector<IntentionReset> resets;
@@ -53,6 +55,7 @@ llvm::Expected<std::vector<IntentionIR>> readIntentionIR(mlir::ModuleOp module);
 mlir::LogicalResult resolveIntentionBodies(mlir::ModuleOp module,
                                            llvm::StringRef directory,
                                            IntentionImporter import);
+unsigned intentionWidth(mlir::Value value);
 EntryField intentionMember(const EntryLayout &shape, mlir::ArrayAttr path);
 } // namespace circt::ExportCpp
 #endif

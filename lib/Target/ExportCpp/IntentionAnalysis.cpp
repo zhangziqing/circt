@@ -267,12 +267,12 @@ ExportCpp::analyzeIntention(const IntentionIR &storage) {
     }
   };
   for (auto &op : storage.operations) {
-    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
+    if (isa<intention::ReadOp, intention::ReadFieldOp>(op.operation))
       mark(intentionMember(storage.entry, op.path), false);
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
-        op.kind == "CamWriteOp")
+    if (isa<intention::WriteOp, intention::WriteFieldOp, intention::CamWriteOp>(
+            op.operation))
       mark(intentionMember(storage.entry, op.path), true);
-    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp")
+    if (isa<intention::UpdateOp, intention::UpdateFieldOp>(op.operation))
       mark(intentionMember(storage.entry, op.path), true);
   }
   for (auto &reset : storage.resets)
@@ -282,14 +282,15 @@ ExportCpp::analyzeIntention(const IntentionIR &storage) {
     auto module = *circuit.getOps<firrtl::FModuleOp>().begin();
     std::set<unsigned> offsets;
     for (auto &op : storage.operations) {
-      if (op.kind == "ReadOp" || op.kind == "ReadFieldOp" ||
-          op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
-          op.function != function.id)
+      if (isa<intention::ReadOp, intention::ReadFieldOp, intention::WriteOp,
+              intention::WriteFieldOp>(op.operation) ||
+          op.getFunction().getId() != function.id)
         continue;
       auto field = intentionMember(
           storage.entry,
-          op.kind == "UpdateFieldOp" || op.kind == "ForeachFieldOp" ? op.path
-                                             : ArrayAttr());
+          isa<intention::UpdateFieldOp, intention::ForeachFieldOp>(op.operation)
+              ? op.path
+              : ArrayAttr());
       offsets.insert(field.offset);
     }
     if (offsets.empty()) {

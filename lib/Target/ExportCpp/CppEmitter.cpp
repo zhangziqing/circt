@@ -865,14 +865,14 @@ void readFunctions(raw_ostream &os, const IntentionIR &s,
                    ArrayRef<IntentionBridge> interfaces) {
   std::vector<const IntentionOperation *> reads;
   for (auto &op : s.operations)
-    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
+    if (isa<intention::ReadOp, intention::ReadFieldOp>(op.operation))
       reads.push_back(&op);
   if (reads.empty())
     return;
   auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
   auto access = [&](const IntentionOperation &op, StringRef index) {
     std::string method = "read";
-    if (op.kind == "ReadFieldOp") {
+    if (isa<intention::ReadFieldOp>(op.operation)) {
       auto field = intentionMember(s.entry, op.path);
       method = "readField<" + std::to_string(field.offset) + ", " +
                std::to_string(field.width) + ">";
@@ -887,7 +887,7 @@ void readFunctions(raw_ostream &os, const IntentionIR &s,
     if (!emitted.insert(bridge.symbol).second)
       continue;
     auto op = *llvm::find_if(
-        reads, [&](auto *op) { return op->id == uint64_t(bridge.op); });
+        reads, [&](auto *op) { return op->getId() == uint64_t(bridge.op); });
     if (bridge.width <= 64)
       os << "extern \"C\" unsigned long long " << bridge.symbol << "("
          << intentionCppArguments(bridge.arguments) << ") { return "
@@ -932,31 +932,29 @@ void cycleFunction(raw_ostream &os, const IntentionIR &s,
   unsigned index = 0;
   for (auto &op : s.operations) {
     auto field = intentionMember(s.entry, op.path);
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
+    if (isa<intention::WriteOp, intention::WriteFieldOp>(op.operation)) {
       os << "  next.write<" << field.offset << ", " << field.width << ">(guard_"
          << index << " != 0, index_" << index << ", value_" << index << ");\n";
       ++index;
-    } else if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
-               op.kind == "CamWriteOp") {
-      auto suffix = std::to_string(op.id);
+    } else if (isa<intention::UpdateOp, intention::UpdateFieldOp,
+                   intention::CamWriteOp>(op.operation)) {
+      auto suffix = std::to_string(op.getId());
       os << "  next.";
-      if (op.kind == "UpdateOp")
+      if (isa<intention::UpdateOp>(op.operation))
         os << "update(current, ";
-      else if (op.kind == "UpdateFieldOp")
+      else if (isa<intention::UpdateFieldOp>(op.operation))
         os << "updateField<" << field.offset << ", " << field.width
            << ">(current, ";
       else
         os << "camWrite<" << field.offset << ", " << field.width
            << ">(current, ";
       os << "function_guard_" << suffix << " != 0, ";
-      if (op.kind == "CamWriteOp")
+      if (isa<intention::CamWriteOp>(op.operation))
         os << "function_value_" << suffix << ", ";
-      if (op.kind == "UpdateFieldOp")
-        os << llvm::find_if(s.functions, [&](const auto &function) {
-                return function.id == op.function;
-              })->module;
+      if (isa<intention::UpdateFieldOp>(op.operation))
+        os << op.getFunction().getModuleName();
       else
-        os << "intention_function_" << op.function << "_columns{}";
+        os << "intention_function_" << op.getFunction().getId() << "_columns{}";
       for (unsigned i = 0; i < op.parameters.size(); ++i)
         os << ", function_parameter_" << suffix << "_" << i;
       os << ");\n";
@@ -1000,11 +998,11 @@ std::string circt::ExportCpp::intentionExecutionCpp(
        << ";\n";
     readFunctions(os, s, bridges);
     for (auto &op : s.operations)
-      if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
-          op.kind == "CamQueryOp")
+      if (isa<intention::ForeachOp, intention::ForeachFieldOp,
+              intention::CamQueryOp>(op.operation))
         os << intentionQueryCpp(s, op, *llvm::find_if(bridges, [&](auto &b) {
                                   return b.kind == IntentionBridgeKind::Query &&
-                                         b.op == int64_t(op.id);
+                                         b.op == int64_t(op.getId());
                                 }));
     cycleFunction(os, s, bridges.back());
   }
@@ -1014,6 +1012,7 @@ std::string circt::ExportCpp::intentionExecutionCpp(
 std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
                                                 const IntentionOperation &op,
                                                 const IntentionBridge &bridge) {
+  auto query = dyn_cast<intention::CamQueryOp>(op.operation);
   const auto &widths = bridge.results;
   const auto &packing = bridge.packing;
   const auto &parameters = bridge.ports;
@@ -1048,36 +1047,34 @@ std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
   };
 )cpp";
   auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
-  auto callback =
-      "intention_function_" + std::to_string(op.function) + "_columns{}";
-  if (op.kind == "ForeachFieldOp") {
+  auto callback = "intention_function_" +
+                  std::to_string(op.getFunction().getId()) + "_columns{}";
+  if (isa<intention::ForeachFieldOp>(op.operation)) {
     auto field = intentionMember(s.entry, op.path);
-    auto &function = *llvm::find_if(s.functions, [&](const auto &function) {
-      return function.id == op.function;
-    });
+    auto function = op.getFunction();
     os << "  " << current << ".foreachFieldInto<" << field.offset << ", "
-       << field.width << ">(" << function.module
+       << field.width << ">(" << function.getModuleName()
        << ", [&](std::size_t, const auto &value) { append(value); }" << values
        << ");\n";
-  } else if (op.kind == "ForeachOp")
+  } else if (isa<intention::ForeachOp>(op.operation))
     os << "  " << current << ".foreachInto(" << callback
        << ", [&](std::size_t, const auto &value) { append(value); }" << values
        << ");\n";
-  else if (op.query == "AnyMatch")
+  else if (query.getQuery() == "AnyMatch")
     os << "  append(" << current << ".camAny(" << callback << values << "));\n";
-  else if (op.query == "HitVector") {
+  else if (query.getQuery() == "HitVector") {
     os << "  const auto mask = " << current << ".camHitMask(" << callback
        << values << ");\n";
     for (unsigned i = 0; i < packing.words; ++i)
       os << "  *word_" << i << " = Model_" << s.id << "::maskWord<" << i
          << ">(mask);\n";
-  } else if (op.query == "HitIndices")
+  } else if (query.getQuery() == "HitIndices")
     os << "  " << current << ".camHitIdxInto(" << callback
        << ", [&](std::size_t, std::uint64_t value) { append(value); }" << values
        << ");\n";
   else
-    os << "  *overflow = " << current << ".camReadInto<" << op.maxHits << ">("
-       << callback
+    os << "  *overflow = " << current << ".camReadInto<" << query.getMaxHits()
+       << ">(" << callback
        << ", [&](std::size_t, const auto &value, bool hit) { append(value); "
           "append(hit); }"
        << values << ");\n";
