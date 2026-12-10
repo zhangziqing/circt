@@ -43,8 +43,10 @@ struct IntentionBridge {
   std::vector<std::string> guards;
 };
 
-llvm::Expected<std::vector<IntentionBridge>>
-prepareIntentionInterfaces(const IntentionIR &storage);
+mlir::LogicalResult
+composeIntention(mlir::ModuleOp design, llvm::ArrayRef<IntentionIR> models,
+                 llvm::ArrayRef<std::vector<IntentionBridge>> interfaces,
+                 bool batchReads);
 
 std::string emitIntentionBridge(const IntentionBridge &bridge,
                                 llvm::StringRef name);

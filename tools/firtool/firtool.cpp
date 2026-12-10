@@ -219,6 +219,18 @@ static cl::opt<bool> cppIntentionLayout(
     "cpp-storage-layout",
     cl::desc("Generate one shared layout from Storage context IR"),
     cl::init(false), cl::cat(mainCategory));
+static cl::opt<std::string>
+    intentionInput("intention-input",
+                   cl::desc("Compose captured Intention MLIR with the circuit"),
+                   cl::value_desc("filename"), cl::cat(mainCategory));
+static cl::opt<std::string>
+    intentionCppDirectory("intention-cpp-dir",
+                          cl::desc("Output directory for composed Storage C++"),
+                          cl::value_desc("directory"), cl::cat(mainCategory));
+static cl::opt<bool>
+    intentionBatchReads("intention-batch-reads",
+                        cl::desc("Use one read bridge per composed Storage"),
+                        cl::init(false), cl::cat(mainCategory));
 static cl::opt<bool>
     cppDisableFilter("cpp-disable-filter",
                      cl::desc("Keep the C++ predicate on the full scan path"),
@@ -482,6 +494,25 @@ static LogicalResult processBuffer(
   if (!module)
     return failure();
 
+  std::optional<ExportCpp::IntentionArtifacts> intentionArtifacts;
+  if (!intentionInput.empty()) {
+    auto contracts = parseSourceFile<ModuleOp>(intentionInput, &context);
+    if (!contracts)
+      return failure();
+    auto artifacts = ExportCpp::compileCppStorage(
+        *contracts, sys::path::parent_path(intentionInput),
+        [&](ModuleOp callback, ExportCpp::IntentionCompileKind kind) {
+          return compileIntentionCircuit(callback, firtoolOptions, ts, kind);
+        },
+        [&](StringRef input) {
+          return importIntentionCircuit(context, ts, input);
+        },
+        *module, intentionBatchReads);
+    if (!artifacts)
+      return module->emitError(toString(artifacts.takeError()));
+    intentionArtifacts = std::move(*artifacts);
+  }
+
   if (cppIntentionLayout) {
     if (outputFormat != OutputCpp || cppPredicate || cppDisableFilter)
       return module->emitError(
@@ -575,12 +606,17 @@ static LogicalResult processBuffer(
   }
 
   if ((cppPredicate && outputFormat != OutputCpp) ||
-      (cppDisableFilter && !cppPredicate)) {
+      (cppDisableFilter && !cppPredicate && intentionInput.empty())) {
     llvm::errs()
         << "C++ predicate contract requires --emit-cpp and --cpp-predicate\n";
     return failure();
   }
   if (failed(pm.run(module.get())))
+    return failure();
+
+  if (intentionArtifacts &&
+      failed(ExportCpp::writeCppStorage(*module, intentionCppDirectory,
+                                        *intentionArtifacts)))
     return failure();
 
   if (outputFormat == OutputCpp) {
@@ -709,6 +745,15 @@ processInput(MLIRContext &context, firtool::FirtoolOptions &firtoolOptions,
 /// go.
 static LogicalResult executeFirtool(MLIRContext &context,
                                     firtool::FirtoolOptions &firtoolOptions) {
+  if (intentionInput.empty() != intentionCppDirectory.empty() ||
+      (!intentionInput.empty() &&
+       (cppIntention || cppIntentionABI || cppIntentionLayout || cppPredicate ||
+        outputFormat == OutputCpp || outputFormat == OutputParseOnly ||
+        splitInputFile)) ||
+      (intentionBatchReads && intentionInput.empty()))
+    return emitError(UnknownLoc::get(&context),
+                     "Storage composition requires --intention-input and "
+                     "--intention-cpp-dir with a single circuit input");
   // Create the timing manager we use to sample execution times.
   DefaultTimingManager tm;
   applyDefaultTimingManagerCLOptions(tm);

@@ -24,6 +24,8 @@ using namespace mlir;
 
 static Expected<IntentionBridge>
 readIntentionBridge(intention::BridgeOp request);
+static Expected<std::vector<IntentionBridge>>
+prepareIntentionInterfaces(const IntentionIR &storage);
 
 namespace {
 bool isMetadataOperation(Operation &op) {
@@ -207,7 +209,8 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
 }
 
 static Expected<std::map<std::string, std::string>>
-compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile) {
+compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile,
+                   ModuleOp design, bool batchReads) {
   std::map<std::string, std::string> files;
   std::map<uint64_t, const IntentionFunction *> functions;
   std::set<uint64_t> predicates;
@@ -237,6 +240,10 @@ compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile) {
     files["storage_layout_" + std::to_string(s.id) + ".hpp"] =
         std::move(layout);
   }
+  if (design &&
+      failed(composeIntention(design, models, interfaces, batchReads)))
+    return createStringError(inconvertibleErrorCode(),
+                             "Storage circuit composition failed");
   for (auto &item : functions) {
     auto &f = *item.second;
     auto predicate = predicates.count(f.id);
@@ -258,15 +265,18 @@ compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile) {
   return std::move(files);
 }
 
-Expected<IntentionArtifacts>
-circt::ExportCpp::compileCppStorage(ModuleOp module, StringRef sourceDirectory,
-                                   IntentionCompiler compile,
-                                   IntentionImporter import) {
+Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
+    ModuleOp module, StringRef sourceDirectory, IntentionCompiler compile,
+    IntentionImporter import, ModuleOp design, bool batchReads) {
+
   if (failed(verify(module)))
     return createStringError(inconvertibleErrorCode(), "invalid Intention IR");
   std::map<std::string, std::string> files;
   auto bridges = module.getOps<intention::BridgeOp>();
   if (!bridges.empty()) {
+    if (design)
+      return createStringError(inconvertibleErrorCode(),
+                               "Storage composition requires Storage contracts");
     if (!llvm::hasSingleElement(bridges) ||
         module.getBody()->getOperations().size() != 1)
       return createStringError(inconvertibleErrorCode(),
@@ -309,7 +319,7 @@ circt::ExportCpp::compileCppStorage(ModuleOp module, StringRef sourceDirectory,
     auto models = readIntentionIR(module);
     if (!models)
       return models.takeError();
-    auto compiled = compileIntentionIR(*models, compile);
+    auto compiled = compileIntentionIR(*models, compile, design, batchReads);
     if (!compiled)
       return compiled.takeError();
     files = std::move(*compiled);
@@ -642,8 +652,8 @@ readIntentionBridge(intention::BridgeOp request) {
   return prepareIntentionBridge(std::move(bridge));
 }
 
-Expected<std::vector<IntentionBridge>>
-circt::ExportCpp::prepareIntentionInterfaces(const IntentionIR &storage) {
+static Expected<std::vector<IntentionBridge>>
+prepareIntentionInterfaces(const IntentionIR &storage) {
   std::vector<IntentionBridge> requests;
   std::vector<int64_t> reads;
   for (auto &op : storage.operations) {

@@ -34,9 +34,11 @@ using IntentionImporter =
 using IntentionArtifacts = std::map<std::string, std::string>;
 
 /// Compile Storage artifacts in memory, ready for publication after lowering.
+/// A supplied design receives the FIRRTL bridge instances and their connections.
 llvm::Expected<IntentionArtifacts>
 compileCppStorage(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
-                  IntentionCompiler compile, IntentionImporter import);
+                  IntentionCompiler compile, IntentionImporter import,
+                  mlir::ModuleOp design = {}, bool batchReads = false);
 
 mlir::LogicalResult writeCppStorage(mlir::ModuleOp module,
                                     llvm::StringRef directory,
