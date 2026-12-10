@@ -210,8 +210,33 @@ std::optional<EntryField> EntryLayout::member(llvm::StringRef path) const {
 }
 
 EntryField circt::ExportCpp::intentionMember(const EntryLayout &shape,
-                                             StringRef path) {
-  auto field = shape.member(path);
-  assert(field && "validated Storage field");
-  return *field;
+                                             mlir::ArrayAttr path) {
+  EntryField result{"", shape.type, 0, shape.width, {}};
+  if (!path)
+    return result;
+  for (auto step : path) {
+    if (auto name = mlir::dyn_cast<mlir::StringAttr>(step)) {
+      auto bundle = mlir::cast<firrtl::BundleType>(result.type);
+      for (unsigned i = bundle.getNumElements(); i-- > 0;) {
+        auto field = bundle.getElement(i);
+        if (field.name == name) {
+          result.type = field.type;
+          result.indices.push_back(i);
+          result.path += ("." + name.getValue()).str();
+          break;
+        }
+        result.offset += *firrtl::getBitWidth(field.type);
+      }
+    } else {
+      auto index =
+          mlir::cast<mlir::IntegerAttr>(step).getValue().getZExtValue();
+      auto vector = mlir::cast<firrtl::FVectorType>(result.type);
+      result.type = vector.getElementType();
+      result.offset += index * *firrtl::getBitWidth(result.type);
+      result.indices.push_back(index);
+      result.path += "[" + std::to_string(index) + "]";
+    }
+  }
+  result.width = *firrtl::getBitWidth(result.type);
+  return result;
 }

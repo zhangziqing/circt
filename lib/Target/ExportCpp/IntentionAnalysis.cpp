@@ -259,8 +259,7 @@ ExportCpp::analyzeIntention(const IntentionIR &storage) {
   analysis.name = "Storage_" + std::to_string(storage.id);
   analysis.accesses.resize(analysis.entry.fields.size());
   unsigned site = 0;
-  auto mark = [&](StringRef path, bool write) {
-    auto field = intentionMember(storage.entry, path);
+  auto mark = [&](const EntryField &field, bool write) {
     unsigned at = site++;
     for (auto slice : analysis.entry.slices(field.offset, field.width)) {
       auto &access = analysis.accesses[slice.field];
@@ -269,15 +268,15 @@ ExportCpp::analyzeIntention(const IntentionIR &storage) {
   };
   for (auto &op : storage.operations) {
     if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
-      mark(op.path, false);
+      mark(intentionMember(storage.entry, op.path), false);
     if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
         op.kind == "CamWriteOp")
-      mark(op.path, true);
+      mark(intentionMember(storage.entry, op.path), true);
     if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp")
-      mark(op.path, true);
+      mark(intentionMember(storage.entry, op.path), true);
   }
   for (auto &reset : storage.resets)
-    mark(reset.field.path, true);
+    mark(reset.field, true);
   for (auto &function : storage.functions) {
     auto circuit = *(*function.ir).getOps<firrtl::CircuitOp>().begin();
     auto module = *circuit.getOps<firrtl::FModuleOp>().begin();
@@ -290,7 +289,7 @@ ExportCpp::analyzeIntention(const IntentionIR &storage) {
       auto field = intentionMember(
           storage.entry,
           op.kind == "UpdateFieldOp" || op.kind == "ForeachFieldOp" ? op.path
-                                                                    : "");
+                                             : ArrayAttr());
       offsets.insert(field.offset);
     }
     if (offsets.empty()) {

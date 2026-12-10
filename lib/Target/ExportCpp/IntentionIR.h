@@ -21,7 +21,8 @@ struct IntentionFunction {
 };
 struct IntentionOperation {
   uint64_t id = 0, function = 0, guard = 0, index = 0, value = 0;
-  std::string kind, query, path;
+  std::string kind, query;
+  mlir::ArrayAttr path;
   unsigned maxHits = 0;
   std::vector<uint64_t> parameters, results;
 };
@@ -52,6 +53,6 @@ llvm::Expected<std::vector<IntentionIR>> readIntentionIR(mlir::ModuleOp module);
 mlir::LogicalResult resolveIntentionBodies(mlir::ModuleOp module,
                                            llvm::StringRef directory,
                                            IntentionImporter import);
-EntryField intentionMember(const EntryLayout &shape, llvm::StringRef path);
+EntryField intentionMember(const EntryLayout &shape, mlir::ArrayAttr path);
 } // namespace circt::ExportCpp
 #endif

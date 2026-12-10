@@ -19,20 +19,6 @@ static EntryLayout layout(Type type) {
   assert(succeeded(value) && "verified Intention logical type");
   return std::move(*value);
 }
-static std::string fieldPath(ArrayAttr path) {
-  std::string result;
-  if (path)
-    for (auto step : path) {
-      if (auto name = dyn_cast<StringAttr>(step))
-        result += "." + name.getValue().str();
-      else
-        result +=
-            "[" +
-            std::to_string(cast<IntegerAttr>(step).getValue().getZExtValue()) +
-            "]";
-    }
-  return result;
-}
 static uint64_t identity(Value value) {
   auto *owner = value.getDefiningOp();
   if (isa<intention::SignalOp, intention::ConstantOp>(owner))
@@ -103,8 +89,7 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
     for (auto item : llvm::enumerate(storage.getInitial()))
       for (auto attr : cast<ArrayAttr>(item.value())) {
         auto field = cast<DictionaryAttr>(attr);
-        auto member = intentionMember(
-            model.entry, fieldPath(field.getAs<ArrayAttr>("path")));
+        auto member = intentionMember(model.entry, field.getAs<ArrayAttr>("path"));
         llvm::SmallString<64> decimal;
         field.getAs<IntegerAttr>("value").getValue().toStringUnsigned(decimal);
         model.resets.push_back(
@@ -137,7 +122,7 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
         continue;
       IntentionOperation operation;
       operation.id = op.getAttrOfType<IntegerAttr>("id").getInt();
-      operation.path = fieldPath(op.getAttrOfType<ArrayAttr>("field_path"));
+      operation.path = op.getAttrOfType<ArrayAttr>("field_path");
       auto operands = op.getOperands();
       if (isa<intention::ReadOp>(op))
         operation.kind = "ReadOp";
