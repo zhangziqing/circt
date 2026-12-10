@@ -182,7 +182,9 @@ Type circt::intention::getFieldType(Type type, ArrayAttr path) {
       type = found->type;
     } else if (auto index = dyn_cast<IntegerAttr>(step)) {
       auto vector = dyn_cast<firrtl::FVectorType>(type);
-      if (!vector || index.getValue().isNegative() ||
+      if (!vector ||
+          (!index.getType().isUnsignedInteger() &&
+           index.getValue().isNegative()) ||
           index.getValue().getActiveBits() > 32 ||
           index.getValue().getZExtValue() >= vector.getNumElements())
         return {};
