@@ -72,7 +72,7 @@ static LogicalResult verifyOperation(Operation &op, StorageOp storage) {
   if (pathAttr && !supportsFieldPath)
     return op.emitOpError(
         "field_path is only valid for field-specific Storage operations");
-  auto selected = supportsFieldPath ? getFieldType(entry, path) : entry;
+  auto selected = getFieldType(entry, path);
   if (!selected || (fieldOperation && (!path || path.empty())))
     return op.emitOpError("invalid Storage field selection");
   auto u1 = firrtl::UIntType::get(op.getContext(), 1);

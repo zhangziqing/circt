@@ -26,7 +26,10 @@ static std::string fieldPath(ArrayAttr path) {
       if (auto name = dyn_cast<StringAttr>(step))
         result += "." + name.getValue().str();
       else
-        result += "[" + std::to_string(cast<IntegerAttr>(step).getInt()) + "]";
+        result +=
+            "[" +
+            std::to_string(cast<IntegerAttr>(step).getValue().getZExtValue()) +
+            "]";
     }
   return result;
 }
