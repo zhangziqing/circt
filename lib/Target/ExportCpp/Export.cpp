@@ -6,6 +6,7 @@
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/Verifier.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -23,8 +24,6 @@ using namespace mlir;
 
 static Expected<IntentionBridge>
 readIntentionBridge(intention::BridgeOp request);
-static Expected<std::vector<IntentionBridge>>
-prepareIntentionInterfaces(const IntentionIR &storage);
 
 namespace {
 bool isMetadataOperation(Operation &op) {
@@ -259,21 +258,23 @@ compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile) {
   return std::move(files);
 }
 
-mlir::LogicalResult circt::ExportCpp::exportCppStorage(
-    ModuleOp module, StringRef directory, StringRef sourceDirectory,
-    IntentionCompiler compile, IntentionImporter import) {
-  if (directory.empty())
-    return module.emitError("Storage compilation requires --cpp-storage-dir");
+Expected<IntentionArtifacts>
+circt::ExportCpp::compileCppStorage(ModuleOp module, StringRef sourceDirectory,
+                                   IntentionCompiler compile,
+                                   IntentionImporter import) {
+  if (failed(verify(module)))
+    return createStringError(inconvertibleErrorCode(), "invalid Intention IR");
   std::map<std::string, std::string> files;
   auto bridges = module.getOps<intention::BridgeOp>();
   if (!bridges.empty()) {
     if (!llvm::hasSingleElement(bridges) ||
         module.getBody()->getOperations().size() != 1)
-      return module.emitError("a bridge request must be the only operation");
+      return createStringError(inconvertibleErrorCode(),
+                               "a bridge request must be the only operation");
     auto request = *bridges.begin();
     auto bridge = readIntentionBridge(request);
     if (!bridge)
-      return request.emitError(toString(bridge.takeError()));
+      return bridge.takeError();
     files[bridge->name + ".sv"] = emitIntentionBridge(*bridge, bridge->name);
     OpBuilder builder(module.getContext());
     request->setAttr("name", builder.getStringAttr(bridge->name));
@@ -297,20 +298,30 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(
     module.print(stream, OpPrintingFlags().enableDebugInfo());
   } else {
     for (auto &op : *module.getBody())
-      if (!isa<intention::StorageOp>(op))
-        return op.emitError("expected captured Intention Storage contract");
+      if (!isa<intention::StorageOp>(op)) {
+        op.emitError("expected captured Intention Storage contract");
+        return createStringError(inconvertibleErrorCode(),
+                                 "invalid Storage compilation input");
+      }
     if (failed(resolveIntentionBodies(module, sourceDirectory, import)))
-      return failure();
+      return createStringError(inconvertibleErrorCode(),
+                               "Storage callback import failed");
     auto models = readIntentionIR(module);
     if (!models)
-      return module.emitError(toString(models.takeError()));
+      return models.takeError();
     auto compiled = compileIntentionIR(*models, compile);
     if (!compiled)
-      return module.emitError(toString(compiled.takeError()));
+      return compiled.takeError();
     files = std::move(*compiled);
     raw_string_ostream stream(files["intention.mlir"]);
     module.print(stream, OpPrintingFlags().enableDebugInfo());
   }
+  return files;
+}
+
+LogicalResult
+circt::ExportCpp::writeCppStorage(ModuleOp module, StringRef directory,
+                                  const IntentionArtifacts &files) {
   // Finish all compilation before publishing any of the requested artifacts.
   for (auto &[name, source] : files) {
     SmallString<256> path(directory);
@@ -330,6 +341,19 @@ mlir::LogicalResult circt::ExportCpp::exportCppStorage(
     output.keep();
   }
   return success();
+}
+
+LogicalResult circt::ExportCpp::exportCppStorage(ModuleOp module,
+                                                 StringRef directory,
+                                                 StringRef sourceDirectory,
+                                                 IntentionCompiler compile,
+                                                 IntentionImporter import) {
+  if (directory.empty())
+    return module.emitError("Storage compilation requires --cpp-storage-dir");
+  auto files = compileCppStorage(module, sourceDirectory, compile, import);
+  if (!files)
+    return module.emitError(toString(files.takeError()));
+  return writeCppStorage(module, directory, *files);
 }
 
 IntentionResultPacking::IntentionResultPacking(ArrayRef<unsigned> widths) {
@@ -618,8 +642,8 @@ readIntentionBridge(intention::BridgeOp request) {
   return prepareIntentionBridge(std::move(bridge));
 }
 
-static Expected<std::vector<IntentionBridge>>
-prepareIntentionInterfaces(const IntentionIR &storage) {
+Expected<std::vector<IntentionBridge>>
+circt::ExportCpp::prepareIntentionInterfaces(const IntentionIR &storage) {
   std::vector<IntentionBridge> requests;
   std::vector<int64_t> reads;
   for (auto &op : storage.operations) {

@@ -43,6 +43,9 @@ struct IntentionBridge {
   std::vector<std::string> guards;
 };
 
+llvm::Expected<std::vector<IntentionBridge>>
+prepareIntentionInterfaces(const IntentionIR &storage);
+
 std::string emitIntentionBridge(const IntentionBridge &bridge,
                                 llvm::StringRef name);
 std::string intentionCppArguments(llvm::ArrayRef<IntentionPort> ports);

@@ -14,6 +14,8 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
+#include <map>
+#include <string>
 
 namespace circt {
 namespace ExportCpp {
@@ -28,6 +30,17 @@ using IntentionCompiler = llvm::function_ref<llvm::Expected<std::string>(
     mlir::ModuleOp, IntentionCompileKind)>;
 using IntentionImporter =
     llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>(llvm::StringRef)>;
+
+using IntentionArtifacts = std::map<std::string, std::string>;
+
+/// Compile Storage artifacts in memory, ready for publication after lowering.
+llvm::Expected<IntentionArtifacts>
+compileCppStorage(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
+                  IntentionCompiler compile, IntentionImporter import);
+
+mlir::LogicalResult writeCppStorage(mlir::ModuleOp module,
+                                    llvm::StringRef directory,
+                                    const IntentionArtifacts &files);
 
 /// Compile existing IntentionIR contracts represented by Intention dialect ops.
 /// Source callback files are resolved into FIRRTL regions before analysis.
