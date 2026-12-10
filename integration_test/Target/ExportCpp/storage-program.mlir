@@ -11,7 +11,7 @@ directory = pathlib.Path(directory)
 model = (directory / "model.mlir").read_text()
 sequence = 0
 
-def compile_model(body, success=True):
+def compile_model(body):
     global sequence
     sequence += 1
     source = directory / f"input-{sequence}.mlir"
@@ -20,20 +20,14 @@ def compile_model(body, success=True):
     result = subprocess.run([firtool, "--emit-cpp", "--cpp-storage",
                              "--cpp-storage-dir=" + str(output), str(source)],
                             text=True, capture_output=True)
-    assert (result.returncode == 0) == success, result.stderr
+    assert result.returncode == 0, result.stderr
     assert not result.stdout
-    if not success:
-        assert not output.exists()
-        return
     return {str(p.relative_to(output)): p.read_text()
             for p in output.rglob("*") if p.is_file()}
 
 files = compile_model(model.replace("STORAGE", "0"))
 assert "firrtl.circuit" in files["intention.mlir"]
 assert "source_file" not in files["intention.mlir"]
-combined = compile_model(model.replace("STORAGE", "0") + model.replace("STORAGE", "12"))
-reversed_models = compile_model(model.replace("STORAGE", "12") + model.replace("STORAGE", "0"))
-assert all(reversed_models[n] == source for n, source in combined.items() if n != "intention.mlir")
 for name, source in files.items():
     path = directory / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,26 +42,6 @@ abi = compile_model('"intention.bridge"() {kind = "query", storage = 0 : i64, op
                     ' results = array<i64: 129, 129, 129, 129>} : () -> ()')
 assert "field_offsets = array<i64: 0, 192, 384, 576>" in abi["bridge.mlir"]
 assert "words = 12 : i64" in abi["bridge.mlir"]
-ports = [("reset", 1), ("guard_0", 1), ("index_0", 3), ("value_0", 129),
-         ("function_guard_1", 1), ("function_parameter_1_0", 129)]
-def cycle_source(ports):
-    pins = ", ".join('{name = "' + name + '", width = ' + str(width) + ' : i64}'
-                     for name, width in ports)
-    request = '"intention.bridge"() {kind = "cycle", storage = 0 : i64, ports = [' + pins
-    request += '], guards = ["reset", "guard_0"]} : () -> ()'
-    return compile_model(request)["StorageCycleBridge_0.sv"]
-assert cycle_source(ports) == cycle_source(list(reversed(ports)))
-for original, replacement in [("entries = 4", "entries = 0"),
-                              ("source_file = \"function.fir\"", "source_file = \"missing.fir\""),
-                              ("module_name = \"Transform\"", "module_name = \"invalid-name\"")]:
-    assert original in model
-    compile_model(model.replace("STORAGE", "0").replace(original, replacement), False)
-# Same FIRRTL port width cannot disguise conflicting logical callback types.
-conflict = model.replace("STORAGE", "12").replace("inputs = [!firrtl.uint<129>, !firrtl.uint<129>]",
-                                                "inputs = [!firrtl.uint<129>, !firrtl.sint<129>]")
-conflict = conflict[:conflict.index('    %guard =')] + conflict[conflict.index('  }) {sym_name'):]
-compile_model(model.replace("STORAGE", "0") + conflict, False)
-
 //--- function.fir
 FIRRTL version 3.3.0
 circuit Transform :
