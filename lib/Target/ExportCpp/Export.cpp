@@ -268,15 +268,15 @@ compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile,
 Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
     ModuleOp module, StringRef sourceDirectory, IntentionCompiler compile,
     IntentionImporter import, ModuleOp design, bool batchReads) {
-
   if (failed(verify(module)))
     return createStringError(inconvertibleErrorCode(), "invalid Intention IR");
   std::map<std::string, std::string> files;
   auto bridges = module.getOps<intention::BridgeOp>();
   if (!bridges.empty()) {
     if (design)
-      return createStringError(inconvertibleErrorCode(),
-                               "Storage composition requires Storage contracts");
+      return createStringError(
+          inconvertibleErrorCode(),
+          "Storage composition requires Storage contracts");
     if (!llvm::hasSingleElement(bridges) ||
         module.getBody()->getOperations().size() != 1)
       return createStringError(inconvertibleErrorCode(),

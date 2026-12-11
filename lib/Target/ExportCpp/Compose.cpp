@@ -13,30 +13,35 @@ using namespace circt::ExportCpp;
 using namespace circt::firrtl;
 using namespace mlir;
 
-namespace {
-unsigned width(Value value) {
+static unsigned width(Value value) {
   return *getBitWidth(cast<FIRRTLBaseType>(value.getType()));
 }
 
+static unsigned portIndex(ArrayRef<PortInfo> ports, StringRef name) {
+  return llvm::find_if(
+             ports, [&](const PortInfo &port) { return port.name == name; }) -
+         ports.begin();
+}
+
+static void connectInputs(InstanceOp instance, ArrayRef<PortInfo> ports,
+                          ArrayRef<Value> inputs,
+                          ImplicitLocOpBuilder &builder) {
+  unsigned input = 0;
+  for (auto [index, port] : llvm::enumerate(ports))
+    if (port.direction == Direction::In)
+      emitConnect(builder, instance.getResult(index), inputs[input++]);
+}
+
+namespace {
+/// Compose captured Storage contracts into their FIRRTL owner modules.
+///
+/// Composition specializes shared owner modules when necessary, instantiates
+/// the generated bridge modules, and replaces captured result anchors with
+/// their bridge outputs. It edits the input FIRRTL design in place; a failure
+/// may leave partial modifications in the design.
 class Composition {
 public:
-  Composition(CircuitOp circuit) : circuit(circuit), symbols(circuit) {
-    if (auto annotations = circuit->getAttrOfType<ArrayAttr>(rawAnnotations)) {
-      SmallVector<Attribute> retained;
-      for (auto attribute : annotations) {
-        auto annotation = cast<DictionaryAttr>(attribute);
-        if (annotation.getAs<StringAttr>("class").getValue() ==
-            "IntentionModel.IntentionOverflowAnnotation")
-          overflowTargets[{annotation.getAs<IntegerAttr>("storage").getInt(),
-                           annotation.getAs<IntegerAttr>("op").getInt()}] =
-              annotation.getAs<StringAttr>("target");
-        else
-          retained.push_back(attribute);
-      }
-      circuit->setAttr(rawAnnotations,
-                       ArrayAttr::get(circuit.getContext(), retained));
-    }
-  }
+  Composition(CircuitOp circuit);
 
   LogicalResult compose(const IntentionIR &storage,
                         ArrayRef<IntentionBridge> bridges, bool batchReads);
@@ -49,6 +54,11 @@ private:
                          ArrayRef<PortInfo> ports, FModuleOp owner,
                          ImplicitLocOpBuilder &builder);
   LogicalResult drive(Value sink, Value source, ImplicitLocOpBuilder &builder);
+  LogicalResult connectOverflow(const IntentionIR &storage,
+                                const IntentionBridge &bridge, StringRef path,
+                                FModuleOp owner, InstanceOp instance,
+                                ArrayRef<PortInfo> ports,
+                                ImplicitLocOpBuilder &builder);
 
   CircuitOp circuit;
   SymbolTable symbols;
@@ -56,6 +66,27 @@ private:
   llvm::StringMap<FModuleOp> owners;
   std::map<std::pair<uint64_t, uint64_t>, StringAttr> overflowTargets;
 };
+
+} // namespace
+
+Composition::Composition(CircuitOp circuit)
+    : circuit(circuit), symbols(circuit) {
+  if (auto annotations = circuit->getAttrOfType<ArrayAttr>(rawAnnotations)) {
+    SmallVector<Attribute> retained;
+    for (auto attribute : annotations) {
+      auto annotation = cast<DictionaryAttr>(attribute);
+      if (annotation.getAs<StringAttr>("class").getValue() ==
+          "IntentionModel.IntentionOverflowAnnotation")
+        overflowTargets[{annotation.getAs<IntegerAttr>("storage").getInt(),
+                         annotation.getAs<IntegerAttr>("op").getInt()}] =
+            annotation.getAs<StringAttr>("target");
+      else
+        retained.push_back(attribute);
+    }
+    circuit->setAttr(rawAnnotations,
+                     ArrayAttr::get(circuit.getContext(), retained));
+  }
+}
 
 // Specialize shared ancestors along an absolute instance path. Each Storage
 // contract then owns one hardware instance and one pair of C++ state banks.
@@ -185,6 +216,29 @@ LogicalResult Composition::drive(Value sink, Value source,
   return success();
 }
 
+LogicalResult Composition::connectOverflow(const IntentionIR &storage,
+                                           const IntentionBridge &bridge,
+                                           StringRef path, FModuleOp owner,
+                                           InstanceOp instance,
+                                           ArrayRef<PortInfo> ports,
+                                           ImplicitLocOpBuilder &builder) {
+  if (!bridge.overflow)
+    return success();
+  auto overflow = overflowTargets.find({storage.id, uint64_t(bridge.op)});
+  if (overflow == overflowTargets.end())
+    return emitError(builder.getLoc(),
+                     "missing IntentionOverflowAnnotation for Storage query ")
+           << storage.id << " operation " << bridge.op;
+  auto signal = builder.getDictionaryAttr(
+      {builder.getNamedAttr("target", overflow->second),
+       builder.getNamedAttr(
+           "type", TypeAttr::get(UIntType::get(builder.getContext(), 1)))});
+  auto sink = bind(signal, path, owner, builder);
+  if (!sink)
+    return failure();
+  return drive(sink, instance.getResult(portIndex(ports, "overflow")), builder);
+}
+
 LogicalResult Composition::compose(const IntentionIR &storage,
                                    ArrayRef<IntentionBridge> bridges,
                                    bool batchReads) {
@@ -279,11 +333,12 @@ LogicalResult Composition::compose(const IntentionIR &storage,
         pins["function_value_" + id] = packed(op.getOperand(1));
     }
   }
-  emitConnect(builder, instance.getResult(0), clock);
-  emitConnect(builder, instance.getResult(1), reset);
-  for (unsigned i = 3; i < ports.size(); ++i)
-    emitConnect(builder, instance.getResult(i), pins.lookup(ports[i].name));
-  Value epoch = instance.getResult(2);
+  emitConnect(builder, instance.getResult(portIndex(ports, "clock")), clock);
+  emitConnect(builder, instance.getResult(portIndex(ports, "reset")), reset);
+  for (auto &cyclePort : ArrayRef<IntentionPort>(cycle.ports).drop_front())
+    emitConnect(builder, instance.getResult(portIndex(ports, cyclePort.name)),
+                pins.lookup(cyclePort.name));
+  Value epoch = instance.getResult(portIndex(ports, "epoch"));
   for (auto &bridge : bridges.drop_back()) {
     bool batch = bridge.kind == "batch";
     bool read = bridge.kind == "read" || bridge.kind == "read_field";
@@ -323,23 +378,22 @@ LogicalResult Composition::compose(const IntentionIR &storage,
         ports.push_back(port("overflow", uint(1), true));
     }
     auto instance = instantiate(bridge, ports, owner, builder);
-    unsigned input = 0;
-    for (unsigned i = 0; i < ports.size(); ++i)
-      if (ports[i].direction == Direction::In)
-        emitConnect(builder, instance.getResult(i), inputs[input++]);
+    connectInputs(instance, ports, inputs, builder);
     if (batch || read) {
       for (unsigned i = 0; i < (batch ? reads.size() : 1); ++i) {
         auto result = (batch ? reads[i] : op)->getResult(0);
-        if (failed(drive(values.lookup(result), instance.getResult(2 + 2 * i),
-                         builder)))
+        auto name = batch ? "value_" + std::to_string(i) : "value";
+        if (failed(drive(values.lookup(result),
+                         instance.getResult(portIndex(ports, name)), builder)))
           return failure();
       }
     } else {
-      Value packedResult =
-          instance.getResult(inputs.size() + bridge.packing.words - 1);
+      Value packedResult = instance.getResult(
+          portIndex(ports, "word_" + std::to_string(bridge.packing.words - 1)));
       for (unsigned i = bridge.packing.words - 1; i-- > 0;)
         packedResult = builder.create<CatPrimOp>(
-            packedResult, instance.getResult(inputs.size() + i));
+            packedResult,
+            instance.getResult(portIndex(ports, "word_" + std::to_string(i))));
       for (auto [i, result] : llvm::enumerate(op->getResults())) {
         auto field = bridge.packing.fields[i];
         Value value = builder.create<BitsPrimOp>(
@@ -347,20 +401,13 @@ LogicalResult Composition::compose(const IntentionIR &storage,
         if (failed(drive(values.lookup(result), value, builder)))
           return failure();
       }
-      auto overflow = overflowTargets.find({storage.id, uint64_t(bridge.op)});
-      if (bridge.overflow && overflow != overflowTargets.end()) {
-        auto signal = builder.getDictionaryAttr(
-            {builder.getNamedAttr("target", overflow->second),
-             builder.getNamedAttr("type", TypeAttr::get(uint(1)))});
-        auto sink = bind(signal, path, owner, builder);
-        if (!sink || failed(drive(sink, instance.getResults().back(), builder)))
-          return failure();
-      }
+      if (failed(connectOverflow(storage, bridge, path, owner, instance, ports,
+                                 builder)))
+        return failure();
     }
   }
   return success();
 }
-} // namespace
 
 LogicalResult circt::ExportCpp::composeIntention(
     ModuleOp design, ArrayRef<IntentionIR> models,
