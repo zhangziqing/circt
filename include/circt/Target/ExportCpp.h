@@ -14,6 +14,8 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
+#include <map>
+#include <string>
 
 namespace circt {
 namespace ExportCpp {
@@ -28,6 +30,24 @@ using IntentionCompiler = llvm::function_ref<llvm::Expected<std::string>(
     mlir::ModuleOp, IntentionCompileKind)>;
 using IntentionImporter =
     llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>(llvm::StringRef)>;
+
+using IntentionArtifacts = std::map<std::string, std::string>;
+
+/// Compile Storage artifacts in memory, ready for publication after lowering.
+/// Resolve callback bodies and record bridge metadata in \p module. A supplied
+/// \p design receives FIRRTL bridge instances and their connections. Both IR
+/// modules are modified in place; failure may leave partial modifications.
+llvm::Expected<IntentionArtifacts>
+compileCppStorage(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
+                  IntentionCompiler compile, IntentionImporter import,
+                  mlir::ModuleOp design = {}, bool batchReads = false);
+
+/// Write previously compiled Storage artifacts below \p directory. All files
+/// are compiled before this function is called; a write failure can leave a
+/// subset of the artifacts on disk.
+mlir::LogicalResult writeCppStorage(mlir::ModuleOp module,
+                                    llvm::StringRef directory,
+                                    const IntentionArtifacts &files);
 
 /// Compile existing IntentionIR contracts represented by Intention dialect ops.
 /// Source callback files are resolved into FIRRTL regions before analysis.

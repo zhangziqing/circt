@@ -41,7 +41,16 @@ struct IntentionBridge {
   std::vector<int64_t> parameters, results;
   std::vector<IntentionPort> ports;
   std::vector<std::string> guards;
+
+  /// Return the logical SV module ports, including control and result ports.
+  /// The DPI arguments separately describe their expanded C ABI.
+  std::vector<IntentionPort> getModulePorts() const;
 };
+
+mlir::LogicalResult
+composeIntention(mlir::ModuleOp design, llvm::ArrayRef<IntentionIR> models,
+                 llvm::ArrayRef<std::vector<IntentionBridge>> interfaces,
+                 bool batchReads);
 
 std::string emitIntentionBridge(const IntentionBridge &bridge,
                                 llvm::StringRef name);
