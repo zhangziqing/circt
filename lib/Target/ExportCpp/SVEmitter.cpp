@@ -8,6 +8,53 @@
 using namespace llvm;
 using namespace circt::ExportCpp;
 
+std::vector<IntentionPort> IntentionBridge::getModulePorts() const {
+  if (kind == "cycle") {
+    std::vector<IntentionPort> result{
+        {"clock", 1}, {"reset", 1}, {"epoch", 1, true}};
+    llvm::append_range(result, ArrayRef<IntentionPort>(ports).drop_front());
+    return result;
+  }
+  std::vector<IntentionPort> result{{"epoch", 1}};
+  if (kind == "query") {
+    result.push_back({"active", 1});
+    llvm::append_range(result, ports);
+    for (unsigned i = 0; i < packing.words; ++i)
+      result.push_back({"word_" + std::to_string(i), 64, true});
+    if (overflow)
+      result.push_back({"overflow", 1, true});
+    return result;
+  }
+  bool batch = kind == "batch";
+  for (unsigned i = 0, end = batch ? count : 1; i < end; ++i) {
+    auto suffix = batch ? "_" + std::to_string(i) : "";
+    auto bits = batch && !results.empty() ? results[i] : width;
+    result.push_back({"index" + suffix, 64});
+    result.push_back({"value" + suffix, unsigned(bits), true});
+  }
+  return result;
+}
+
+static std::string svModulePorts(const IntentionBridge &bridge) {
+  std::string result;
+  for (auto &port : bridge.getModulePorts()) {
+    if (!result.empty())
+      result += ", ";
+    result += port.output ? "output " : "input ";
+    bool bit = port.output && (port.name == "epoch" || port.name == "overflow");
+    if (bit)
+      result += "bit ";
+    else if (port.output)
+      result += "logic ";
+    if (!bit && (port.output || port.width > 1 ||
+                 (bridge.kind == "query" && port.name != "epoch" &&
+                  port.name != "active")))
+      result += "[" + std::to_string(port.width - 1) + ":0] ";
+    result += port.name;
+  }
+  return result;
+}
+
 static unsigned words(unsigned width) { return (width + 63) / 64; }
 static std::string join(ArrayRef<std::string> names,
                         StringRef separator = ", ") {
@@ -40,12 +87,10 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
   const bool batch = bridge.kind == "batch";
   const unsigned count = batch ? bridge.count : 1;
   const auto &symbol = bridge.symbol;
-  std::string ports, locals, call = "epoch", outputs;
+  std::string locals, call = "epoch", outputs;
   if (!batch && bridge.width <= 64)
-    return "module " + name.str() +
-           "(input epoch, input [63:0] index, output logic [" +
-           std::to_string(bridge.width - 1) +
-           ":0] value);\n"
+    return "module " + name.str() + "(" + svModulePorts(bridge) +
+           ");\n"
            "  import \"DPI-C\" function longint unsigned " +
            symbol + "(" + svArguments(bridge.arguments) +
            ");\n  always_comb "
@@ -58,12 +103,9 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
   for (unsigned i = 0; i < count; ++i) {
     auto width =
         batch && !bridge.results.empty() ? bridge.results[i] : bridge.width;
-    auto index = batch ? "index_" + std::to_string(i) : "index";
     auto value = batch ? "value_" + std::to_string(i) : "value";
-    ports += ", input [63:0] " + index + ", output logic [" +
-             std::to_string(width - 1) + ":0] " + value;
     if (batch) {
-      call += ", " + index;
+      call += ", index_" + std::to_string(i);
     }
     std::vector<std::string> names;
     for (unsigned j = 0; j < words(width); ++j) {
@@ -79,7 +121,7 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
     outputs += "    " + value + " = " + std::to_string(width) + "'({" +
                join(names) + "});\n";
   }
-  return "module " + name.str() + "(input epoch" + ports +
+  return "module " + name.str() + "(" + svModulePorts(bridge) +
          ");\n  import \"DPI-C\" function void " + symbol + "(" +
          svArguments(bridge.arguments) + ");\n" + locals +
          "  always_comb begin\n    " + symbol + "(" + call + ");\n" + outputs +
@@ -87,24 +129,18 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
 }
 static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
   const auto &packing = bridge.packing;
-  auto &params = bridge.ports;
   const auto &symbol = bridge.symbol;
-  std::string ports, locals, call = svValues(bridge.arguments), outputs, zeros;
-  for (auto &port : params)
-    ports += ", input [" + std::to_string(port.width - 1) + ":0] " + port.name;
+  std::string locals, call = svValues(bridge.arguments), outputs, zeros;
   for (unsigned i = 0; i < packing.words; ++i) {
     auto n = std::to_string(i);
-    ports += ", output logic [63:0] word_" + n;
     locals += "  longint unsigned bits_" + n + ";\n";
     call += ", bits_" + n;
     outputs += "    word_" + n + " = bits_" + n + ";\n";
     zeros += "    bits_" + n + " = 64'd0;\n";
   }
-  if (bridge.overflow)
-    ports += ", output bit overflow";
-  else
+  if (!bridge.overflow)
     locals += "  bit overflow;\n";
-  return "module " + name.str() + "(input epoch, input active" + ports +
+  return "module " + name.str() + "(" + svModulePorts(bridge) +
          ");\n"
          "  import \"DPI-C\" function void " +
          symbol + "(" + svArguments(bridge.arguments) + ");\n" + locals +
@@ -115,15 +151,8 @@ static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
 }
 static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
   const auto &symbol = bridge.symbol;
-  std::string ports;
-  for (auto &port : ArrayRef<IntentionPort>(bridge.ports).drop_front())
-    ports +=
-        ", input " +
-        (port.width == 1 ? "" : "[" + std::to_string(port.width - 1) + ":0] ") +
-        port.name;
   auto active = bridge.guards.empty() ? "1'b0" : join(bridge.guards, " || ");
-  return "module " + name.str() +
-         "(input clock, input reset, output bit epoch" + ports +
+  return "module " + name.str() + "(" + svModulePorts(bridge) +
          ");\n"
          "  import \"DPI-C\" function void " +
          symbol + "(" + svArguments(bridge.arguments) +

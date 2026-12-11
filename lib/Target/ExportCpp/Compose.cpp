@@ -17,19 +17,13 @@ static unsigned width(Value value) {
   return *getBitWidth(cast<FIRRTLBaseType>(value.getType()));
 }
 
-static unsigned portIndex(ArrayRef<PortInfo> ports, StringRef name) {
-  return llvm::find_if(
-             ports, [&](const PortInfo &port) { return port.name == name; }) -
-         ports.begin();
-}
-
-static void connectInputs(InstanceOp instance, ArrayRef<PortInfo> ports,
-                          ArrayRef<Value> inputs,
-                          ImplicitLocOpBuilder &builder) {
-  unsigned input = 0;
-  for (auto [index, port] : llvm::enumerate(ports))
-    if (port.direction == Direction::In)
-      emitConnect(builder, instance.getResult(index), inputs[input++]);
+static Value packed(Value value, const DenseMap<Value, Value> &values,
+                    ImplicitLocOpBuilder &builder) {
+  auto input = values.lookup(value);
+  auto type = UIntType::get(builder.getContext(), width(value));
+  if (input.getType() != type)
+    return builder.create<BitCastOp>(type, input);
+  return input;
 }
 
 namespace {
@@ -50,15 +44,25 @@ private:
   FailureOr<FModuleOp> getOwner(StringRef path);
   Value bind(DictionaryAttr signal, StringRef path, FModuleOp owner,
              ImplicitLocOpBuilder &builder);
-  InstanceOp instantiate(const IntentionBridge &bridge,
-                         ArrayRef<PortInfo> ports, FModuleOp owner,
-                         ImplicitLocOpBuilder &builder);
+  llvm::StringMap<Value> instantiate(const IntentionBridge &bridge,
+                                     const llvm::StringMap<Value> &inputs,
+                                     FModuleOp owner,
+                                     ImplicitLocOpBuilder &builder);
   LogicalResult drive(Value sink, Value source, ImplicitLocOpBuilder &builder);
-  LogicalResult connectOverflow(const IntentionIR &storage,
-                                const IntentionBridge &bridge, StringRef path,
-                                FModuleOp owner, InstanceOp instance,
-                                ArrayRef<PortInfo> ports,
-                                ImplicitLocOpBuilder &builder);
+  Value composeCycle(const IntentionIR &storage, const IntentionBridge &bridge,
+                     Value clock, Value reset, FModuleOp owner,
+                     const DenseMap<Value, Value> &values,
+                     ImplicitLocOpBuilder &builder);
+  LogicalResult composeReads(const IntentionBridge &bridge,
+                             ArrayRef<Operation *> reads, Value epoch,
+                             FModuleOp owner,
+                             const DenseMap<Value, Value> &values,
+                             ImplicitLocOpBuilder &builder);
+  LogicalResult composeQuery(const IntentionIR &storage,
+                             const IntentionBridge &bridge, Operation *op,
+                             StringRef path, Value epoch, FModuleOp owner,
+                             const DenseMap<Value, Value> &values,
+                             ImplicitLocOpBuilder &builder);
 
   CircuitOp circuit;
   SymbolTable symbols;
@@ -169,9 +173,22 @@ Value Composition::bind(DictionaryAttr signal, StringRef path, FModuleOp owner,
   return value;
 }
 
-InstanceOp Composition::instantiate(const IntentionBridge &bridge,
-                                    ArrayRef<PortInfo> ports, FModuleOp owner,
-                                    ImplicitLocOpBuilder &builder) {
+llvm::StringMap<Value>
+Composition::instantiate(const IntentionBridge &bridge,
+                         const llvm::StringMap<Value> &inputs, FModuleOp owner,
+                         ImplicitLocOpBuilder &builder) {
+  auto modulePorts = bridge.getModulePorts();
+  SmallVector<PortInfo> ports;
+  for (auto &port : modulePorts) {
+    Type type = port.name == "clock"
+                    ? Type(ClockType::get(builder.getContext()))
+                    : Type(UIntType::get(builder.getContext(), port.width));
+    ports.push_back({builder.getStringAttr(port.name),
+                     type,
+                     port.output ? Direction::Out : Direction::In,
+                     {},
+                     builder.getLoc()});
+  }
   OpBuilder declarations(circuit.getBodyBlock(), circuit.getBodyBlock()->end());
   auto annotation = builder.getDictionaryAttr(
       {builder.getNamedAttr("class",
@@ -191,8 +208,16 @@ InstanceOp Composition::instantiate(const IntentionBridge &bridge,
     if (auto name = op->getAttrOfType<StringAttr>("name"))
       names.newName(name.getValue());
   });
-  return builder.create<InstanceOp>(ext, names.newName(bridge.name),
-                                    NameKindEnum::InterestingName);
+  auto instance = builder.create<InstanceOp>(ext, names.newName(bridge.name),
+                                             NameKindEnum::InterestingName);
+  llvm::StringMap<Value> outputs;
+  for (auto [port, value] : llvm::zip(modulePorts, instance.getResults())) {
+    if (port.output)
+      outputs[port.name] = value;
+    else
+      emitConnect(builder, value, inputs.lookup(port.name));
+  }
+  return outputs;
 }
 
 LogicalResult Composition::drive(Value sink, Value source,
@@ -216,27 +241,110 @@ LogicalResult Composition::drive(Value sink, Value source,
   return success();
 }
 
-LogicalResult Composition::connectOverflow(const IntentionIR &storage,
-                                           const IntentionBridge &bridge,
-                                           StringRef path, FModuleOp owner,
-                                           InstanceOp instance,
-                                           ArrayRef<PortInfo> ports,
-                                           ImplicitLocOpBuilder &builder) {
-  if (!bridge.overflow)
-    return success();
-  auto overflow = overflowTargets.find({storage.id, uint64_t(bridge.op)});
-  if (overflow == overflowTargets.end())
-    return emitError(builder.getLoc(),
-                     "missing IntentionOverflowAnnotation for Storage query ")
-           << storage.id << " operation " << bridge.op;
-  auto signal = builder.getDictionaryAttr(
-      {builder.getNamedAttr("target", overflow->second),
-       builder.getNamedAttr(
-           "type", TypeAttr::get(UIntType::get(builder.getContext(), 1)))});
-  auto sink = bind(signal, path, owner, builder);
-  if (!sink)
-    return failure();
-  return drive(sink, instance.getResult(portIndex(ports, "overflow")), builder);
+Value Composition::composeCycle(const IntentionIR &storage,
+                                const IntentionBridge &bridge, Value clock,
+                                Value reset, FModuleOp owner,
+                                const DenseMap<Value, Value> &values,
+                                ImplicitLocOpBuilder &builder) {
+  llvm::StringMap<Value> inputs;
+  inputs["clock"] = clock;
+  inputs["reset"] = reset;
+  unsigned write = 0;
+  auto declaration = storage.operation;
+  for (auto &op : declaration.getBody().front()) {
+    if (isa<intention::WriteOp, intention::WriteFieldOp>(op)) {
+      auto suffix = std::to_string(write++);
+      inputs["guard_" + suffix] = packed(op.getOperand(0), values, builder);
+      inputs["index_" + suffix] = packed(op.getOperand(1), values, builder);
+      inputs["value_" + suffix] = packed(op.getOperand(2), values, builder);
+    } else if (isa<intention::UpdateOp, intention::UpdateFieldOp,
+                   intention::CamWriteOp>(op)) {
+      auto id = std::to_string(op.getAttrOfType<IntegerAttr>("id").getInt());
+      inputs["function_guard_" + id] =
+          packed(op.getOperand(0), values, builder);
+      bool camWrite = isa<intention::CamWriteOp>(op);
+      for (auto [i, parameter] :
+           llvm::enumerate(op.getOperands().drop_front(camWrite ? 2 : 1)))
+        inputs["function_parameter_" + id + "_" + std::to_string(i)] =
+            packed(parameter, values, builder);
+      if (camWrite)
+        inputs["function_value_" + id] =
+            packed(op.getOperand(1), values, builder);
+    }
+  }
+  return instantiate(bridge, inputs, owner, builder).lookup("epoch");
+}
+
+LogicalResult Composition::composeReads(const IntentionBridge &bridge,
+                                        ArrayRef<Operation *> reads,
+                                        Value epoch, FModuleOp owner,
+                                        const DenseMap<Value, Value> &values,
+                                        ImplicitLocOpBuilder &builder) {
+  bool batch = bridge.kind == "batch";
+  llvm::StringMap<Value> inputs;
+  inputs["epoch"] = epoch;
+  for (auto [i, read] : llvm::enumerate(reads)) {
+    auto suffix = batch ? "_" + std::to_string(i) : "";
+    inputs["index" + suffix] = packed(read->getOperand(0), values, builder);
+  }
+  auto outputs = instantiate(bridge, inputs, owner, builder);
+  for (auto [i, read] : llvm::enumerate(reads)) {
+    auto name = batch ? "value_" + std::to_string(i) : "value";
+    if (failed(drive(values.lookup(read->getResult(0)), outputs.lookup(name),
+                     builder)))
+      return failure();
+  }
+  return success();
+}
+
+LogicalResult Composition::composeQuery(const IntentionIR &storage,
+                                        const IntentionBridge &bridge,
+                                        Operation *op, StringRef path,
+                                        Value epoch, FModuleOp owner,
+                                        const DenseMap<Value, Value> &values,
+                                        ImplicitLocOpBuilder &builder) {
+  Value overflowSink;
+  if (bridge.overflow) {
+    auto overflow = overflowTargets.find({storage.id, uint64_t(bridge.op)});
+    if (overflow == overflowTargets.end())
+      return op->emitError(
+                 "missing IntentionOverflowAnnotation for Storage query ")
+             << storage.id << " operation " << bridge.op;
+    auto signal = builder.getDictionaryAttr(
+        {builder.getNamedAttr("target", overflow->second),
+         builder.getNamedAttr(
+             "type", TypeAttr::get(UIntType::get(builder.getContext(), 1)))});
+    overflowSink = bind(signal, path, owner, builder);
+    if (!overflowSink)
+      return failure();
+  }
+  llvm::StringMap<Value> inputs;
+  inputs["epoch"] = epoch;
+  auto query = dyn_cast<intention::CamQueryOp>(op);
+  inputs["active"] =
+      query && query.getHasEnable()
+          ? packed(query.getInputs().front(), values, builder)
+          : builder.create<ConstantOp>(UIntType::get(builder.getContext(), 1),
+                                       APInt(1, 1));
+  for (auto [port, parameter] : llvm::zip(
+           bridge.ports, op->getOperands().take_back(bridge.ports.size())))
+    inputs[port.name] = packed(parameter, values, builder);
+  auto outputs = instantiate(bridge, inputs, owner, builder);
+  Value packedResult =
+      outputs.lookup("word_" + std::to_string(bridge.packing.words - 1));
+  for (unsigned i = bridge.packing.words - 1; i-- > 0;)
+    packedResult = builder.create<CatPrimOp>(
+        packedResult, outputs.lookup("word_" + std::to_string(i)));
+  for (auto [field, result] :
+       llvm::zip(bridge.packing.fields, op->getResults())) {
+    Value value = builder.create<BitsPrimOp>(
+        packedResult, field.offset + field.width - 1, field.offset);
+    if (failed(drive(values.lookup(result), value, builder)))
+      return failure();
+  }
+  if (bridge.overflow)
+    return drive(overflowSink, outputs.lookup("overflow"), builder);
+  return success();
 }
 
 LogicalResult Composition::compose(const IntentionIR &storage,
@@ -277,134 +385,35 @@ LogicalResult Composition::compose(const IntentionIR &storage,
   if (!isa<UIntType>(reset.getType()))
     reset = builder.create<AsUIntPrimOp>(reset);
 
-  auto uint = [&](unsigned width) {
-    return UIntType::get(builder.getContext(), width);
-  };
-  auto port = [&](StringRef name, Type type, bool output = false) {
-    return PortInfo{builder.getStringAttr(name),
-                    type,
-                    output ? Direction::Out : Direction::In,
-                    {},
-                    builder.getLoc()};
-  };
-  auto bit = [&](bool value) -> Value {
-    return builder.create<ConstantOp>(uint(1), APInt(1, value));
-  };
-  auto packed = [&](Value value) -> Value {
-    auto input = values.lookup(value);
-    auto type = uint(width(value));
-    if (input.getType() != type)
-      return builder.create<BitCastOp>(type, input);
-    return input;
-  };
-  auto &cycle = bridges.back();
-  SmallVector<PortInfo> ports{port("clock", clock.getType()),
-                              port("reset", uint(1)),
-                              port("epoch", uint(1), true)};
-  for (auto &p : ArrayRef<IntentionPort>(cycle.ports).drop_front())
-    ports.push_back(port(p.name, uint(p.width)));
-  auto instance = instantiate(cycle, ports, owner, builder);
-  llvm::StringMap<Value> pins;
-  pins["reset"] = reset;
-  SmallVector<Operation *> operations, reads;
-  unsigned write = 0;
+  DenseMap<uint64_t, Operation *> operations;
+  SmallVector<Operation *> reads;
   for (auto &op : declaration.getBody().front()) {
     if (isa<intention::FunctionOp, intention::SignalOp, intention::ConstantOp>(
             op))
       continue;
-    operations.push_back(&op);
-    auto id = std::to_string(op.getAttrOfType<IntegerAttr>("id").getInt());
-    if (isa<intention::ReadOp, intention::ReadFieldOp>(op)) {
+    operations[op.getAttrOfType<IntegerAttr>("id").getInt()] = &op;
+    if (isa<intention::ReadOp, intention::ReadFieldOp>(op))
       reads.push_back(&op);
-    } else if (isa<intention::WriteOp, intention::WriteFieldOp>(op)) {
-      auto suffix = std::to_string(write++);
-      pins["guard_" + suffix] = packed(op.getOperand(0));
-      pins["index_" + suffix] = packed(op.getOperand(1));
-      pins["value_" + suffix] = packed(op.getOperand(2));
-    } else if (isa<intention::UpdateOp, intention::UpdateFieldOp,
-                   intention::CamWriteOp>(op)) {
-      pins["function_guard_" + id] = packed(op.getOperand(0));
-      bool camWrite = isa<intention::CamWriteOp>(op);
-      for (auto [i, parameter] :
-           llvm::enumerate(op.getOperands().drop_front(camWrite ? 2 : 1)))
-        pins["function_parameter_" + id + "_" + std::to_string(i)] =
-            packed(parameter);
-      if (camWrite)
-        pins["function_value_" + id] = packed(op.getOperand(1));
-    }
   }
-  emitConnect(builder, instance.getResult(portIndex(ports, "clock")), clock);
-  emitConnect(builder, instance.getResult(portIndex(ports, "reset")), reset);
-  for (auto &cyclePort : ArrayRef<IntentionPort>(cycle.ports).drop_front())
-    emitConnect(builder, instance.getResult(portIndex(ports, cyclePort.name)),
-                pins.lookup(cyclePort.name));
-  Value epoch = instance.getResult(portIndex(ports, "epoch"));
+  auto epoch = composeCycle(storage, bridges.back(), clock, reset, owner,
+                            values, builder);
   for (auto &bridge : bridges.drop_back()) {
-    bool batch = bridge.kind == "batch";
-    bool read = bridge.kind == "read" || bridge.kind == "read_field";
-    if ((batch && !batchReads) || (read && batchReads))
-      continue;
-    auto *op = batch ? nullptr : *llvm::find_if(operations, [&](auto *op) {
-      return op->template getAttrOfType<IntegerAttr>("id").getInt() ==
-             bridge.op;
-    });
-    ports = {port("epoch", uint(1))};
-    SmallVector<Value> inputs{epoch};
-    if (batch || read) {
-      unsigned count = batch ? reads.size() : 1;
-      for (unsigned i = 0; i < count; ++i) {
-        auto *site = batch ? reads[i] : op;
-        auto suffix = batch ? "_" + std::to_string(i) : "";
-        ports.push_back(port("index" + suffix, uint(64)));
-        ports.push_back(
-            port("value" + suffix, uint(width(site->getResult(0))), true));
-        inputs.push_back(packed(site->getOperand(0)));
-      }
-    } else {
-      ports.push_back(port("active", uint(1)));
-      auto query = dyn_cast<intention::CamQueryOp>(op);
-      inputs.push_back(query && query.getHasEnable()
-                           ? packed(query.getInputs().front())
-                           : bit(true));
-      for (auto [i, parameter] : llvm::enumerate(
-               op->getOperands().take_back(bridge.parameters.size()))) {
-        ports.push_back(
-            port("parameter_" + std::to_string(i), uint(width(parameter))));
-        inputs.push_back(packed(parameter));
-      }
-      for (unsigned i = 0; i < bridge.packing.words; ++i)
-        ports.push_back(port("word_" + std::to_string(i), uint(64), true));
-      if (bridge.overflow)
-        ports.push_back(port("overflow", uint(1), true));
-    }
-    auto instance = instantiate(bridge, ports, owner, builder);
-    connectInputs(instance, ports, inputs, builder);
-    if (batch || read) {
-      for (unsigned i = 0; i < (batch ? reads.size() : 1); ++i) {
-        auto result = (batch ? reads[i] : op)->getResult(0);
-        auto name = batch ? "value_" + std::to_string(i) : "value";
-        if (failed(drive(values.lookup(result),
-                         instance.getResult(portIndex(ports, name)), builder)))
-          return failure();
-      }
-    } else {
-      Value packedResult = instance.getResult(
-          portIndex(ports, "word_" + std::to_string(bridge.packing.words - 1)));
-      for (unsigned i = bridge.packing.words - 1; i-- > 0;)
-        packedResult = builder.create<CatPrimOp>(
-            packedResult,
-            instance.getResult(portIndex(ports, "word_" + std::to_string(i))));
-      for (auto [i, result] : llvm::enumerate(op->getResults())) {
-        auto field = bridge.packing.fields[i];
-        Value value = builder.create<BitsPrimOp>(
-            packedResult, field.offset + field.width - 1, field.offset);
-        if (failed(drive(values.lookup(result), value, builder)))
-          return failure();
-      }
-      if (failed(connectOverflow(storage, bridge, path, owner, instance, ports,
-                                 builder)))
+    if (bridge.kind == "batch") {
+      if (batchReads &&
+          failed(composeReads(bridge, reads, epoch, owner, values, builder)))
         return failure();
+      continue;
     }
+    auto *op = operations.lookup(bridge.op);
+    if (bridge.kind == "read" || bridge.kind == "read_field") {
+      if (!batchReads &&
+          failed(composeReads(bridge, {op}, epoch, owner, values, builder)))
+        return failure();
+      continue;
+    }
+    if (failed(composeQuery(storage, bridge, op, path, epoch, owner, values,
+                            builder)))
+      return failure();
   }
   return success();
 }
