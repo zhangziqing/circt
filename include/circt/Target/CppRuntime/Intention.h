@@ -60,6 +60,12 @@ public:
 
 private:
   State state_{};
+  // A saturated count requests a full copy. Duplicate indices are safe:
+  // each copy reads the final committed value, including ordered overwrites.
+  static constexpr unsigned FullCopy = 8;
+  std::array<std::size_t, FullCopy - 1> dirty_{};
+  unsigned writes_ = 0;
+
   template <std::size_t... Field>
   Value gather(std::size_t index, std::index_sequence<Field...>) const {
     if constexpr (Width <= 64)
@@ -160,6 +166,17 @@ private:
   }
 
 public:
+  // The two banks start equal and alternate on each published epoch. Only
+  // entries written in the last cycle can differ from the committed bank.
+  void beginCycle(const IntentionModelWithLayoutImpl &current) {
+    if (current.writes_ == FullCopy)
+      state_ = current.state_;
+    else
+      for (std::size_t i = 0; i < current.writes_; ++i)
+        state_.copyEntry(current.state_, current.dirty_[i]);
+    writes_ = 0;
+  }
+
   Value read(std::uint64_t index) const { return gather(index, Fields{}); }
   template <unsigned Offset, unsigned FieldWidth>
   IntentionValue<FieldWidth> readField(std::uint64_t index) const {
@@ -255,6 +272,7 @@ public:
               Function function, Parameters... parameters) {
     if (!enabled)
       return;
+    writes_ = FullCopy;
     for (std::size_t i = 0; i < Entries; ++i)
       write<0, Width>(true, i, current.invoke(function, i, parameters...));
   }
@@ -264,6 +282,7 @@ public:
                    Function function, Parameters... parameters) {
     if (!enabled)
       return;
+    writes_ = FullCopy;
     for (std::size_t i = 0; i < Entries; ++i)
       write<Offset, FieldWidth>(
           true, i,
@@ -357,6 +376,11 @@ public:
                   "invalid storage field");
     if (!enabled || index >= Entries)
       return;
+    if (writes_ < FullCopy) {
+      if (writes_ < dirty_.size())
+        dirty_[writes_] = index;
+      ++writes_;
+    }
     if constexpr (FieldWidth <= 64) {
       if constexpr (std::is_integral_v<Input>)
         scatter<Offset, FieldWidth>(static_cast<std::size_t>(index),

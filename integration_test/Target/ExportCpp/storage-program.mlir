@@ -119,4 +119,9 @@ int main() {
   }
   intention_storage_cycle_0(0, 1, 1, 0, 100, 200, 0, 1, 7, 9, 1);
   assert((read(0, true) == std::array<std::uint64_t, 3>{5, 0, 1}));
+  // Both banks retain the committed reset value across idle cycles.
+  intention_storage_cycle_0(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  assert((read(0, false) == std::array<std::uint64_t, 3>{5, 0, 1}));
+  intention_storage_cycle_0(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  assert((read(0, true) == std::array<std::uint64_t, 3>{5, 0, 1}));
 }

@@ -806,6 +806,10 @@ LogicalResult ExportCpp::emitIntention(const EntryLayout &entry, StringRef name,
   for (unsigned g = 0; g < groups.size(); ++g)
     os << "      " << (g ? "else " : "") << "if constexpr (Group == " << g
        << ") return self.group_" << g << ";\n";
+  os << "    }\n    void copyEntry(const State &current, std::size_t index) {\n";
+  for (unsigned g = 0; g < groups.size(); ++g)
+    os << "      group_" << g << "[index] = current.group_" << g
+       << "[index];\n";
   os << R"cpp(    }
     template<std::size_t Group> auto &group() { return getGroup<Group>(*this); }
     template<std::size_t Group> const auto &group() const { return getGroup<Group>(*this); }
@@ -927,7 +931,7 @@ void cycleFunction(raw_ostream &os, const IntentionIR &s,
      << intentionCppAliases(ports, bridge.arguments)
      << "  auto &next = storage_" << s.id << "[epoch == 0];\n"
      << "  const auto &current = storage_" << s.id
-     << "[epoch != 0];\n  next = current;\n";
+     << "[epoch != 0];\n  next.beginCycle(current);\n";
   unsigned index = 0;
   for (auto &op : s.operations) {
     auto field = intentionMember(s.entry, op.path);
