@@ -25,14 +25,21 @@ static_assert(Layout::groups[3] == Layout::groups[4]);
 static_assert(Layout::groups[1] != Layout::groups[2]);
 int main() {
   using Model = intention::IntentionModelWithLayout<72, Layout>;
-  static_assert(sizeof(Model) == sizeof(Model::State));
-  Model model;
+  Model banks[2];
   std::array<std::bitset<150>, 72> reference{};
   std::mt19937_64 random(6);
   for (unsigned cycle = 0; cycle < 40; ++cycle) {
-    auto next = model;
-    for (unsigned j = 0; j < 20; ++j) {
-      const unsigned index = random() % 74;
+    const auto &current = banks[cycle % 2];
+    auto &next = banks[1 - cycle % 2];
+    next.beginCycle(current);
+    const auto previous = reference;
+    // Include consecutive idle cycles and writes crossing the bitmap boundary.
+    next.write<0, 1>(false, 0, 1);
+    next.write<0, 1>(true, 72, 1);
+    constexpr unsigned counts[] = {2, 7, 8, 20, 0, 0, 3, 0};
+    const unsigned writes = counts[cycle % 8];
+    for (unsigned j = 0; j < writes; ++j) {
+      const unsigned index = j < 3 ? 63 + j % 2 : random() % 74;
       const auto value = intention::Bits<150>::from_words(std::array<std::uint64_t, 3>{{random(), random(), random()}});
       if (j % 2) next.write<0, 150>(true, index, value);
       else next.write<5, 138>(true, index, value);
@@ -41,11 +48,14 @@ int main() {
           reference[index][bit] = (value.word((bit - (j % 2 ? 0 : 5)) / 64) >>
                                   ((bit - (j % 2 ? 0 : 5)) % 64)) & 1;
     }
-    model = next;
-    for (unsigned i = 0; i < 72; ++i)
-      for (unsigned bit = 0; bit < 150; ++bit)
-        assert(((model.read(i).word(bit / 64) >> (bit % 64)) & 1) == reference[i][bit]);
-    assert(!static_cast<bool>(model.read(72)));
+    for (unsigned i = 0; i < 72; ++i) {
+      const auto old = current.read(i), pending = next.read(i);
+      for (unsigned bit = 0; bit < 150; ++bit) {
+        assert(((old.word(bit / 64) >> (bit % 64)) & 1) == previous[i][bit]);
+        assert(((pending.word(bit / 64) >> (bit % 64)) & 1) == reference[i][bit]);
+      }
+    }
+    assert(!static_cast<bool>(next.read(72)));
   }
   Layout::State<72> state;
   const auto &view = state;
