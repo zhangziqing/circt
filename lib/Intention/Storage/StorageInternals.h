@@ -15,6 +15,7 @@
 #include "circt/Intention/Compiler.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
@@ -46,16 +47,12 @@ struct EntryLayout {
   llvm::SmallVector<EntryField> fields;
   unsigned width = 0;
 
-  std::optional<EntryField> member(llvm::StringRef path) const;
   static mlir::FailureOr<EntryLayout> get(mlir::Type type);
   llvm::SmallVector<EntrySlice> slices(unsigned offset, unsigned width) const;
 };
 
 /// Recover the logical schema preserved across aggregate lowering.
 mlir::FailureOr<EntryLayout> getStorageEntry(mlir::ModuleOp module);
-
-/// Return a verified Storage logical field member by path.
-EntryField storageMember(const EntryLayout &shape, llvm::StringRef path);
 
 enum class StorageOpKind {
   Read,
@@ -71,17 +68,17 @@ enum class StorageOpKind {
 };
 
 struct StorageOperation {
-  uint64_t id = 0, function = 0, guard = 0, index = 0, value = 0;
+  uint64_t id = 0, function = 0;
   StorageOpKind kind = StorageOpKind::Read;
-  std::string query, path;
+  unsigned offset = 0, width = 0, indexWidth = 0, valueWidth = 0;
+  std::string query;
   unsigned maxHits = 0;
-  std::vector<uint64_t> parameters, results;
+  std::vector<unsigned> parameterWidths, resultWidths;
 };
 
 struct StorageReset {
-  unsigned index = 0;
-  EntryField field;
-  std::string value;
+  unsigned index = 0, offset = 0, width = 0;
+  llvm::APInt value;
 };
 
 /// Derived Storage backend analysis/emitter view parsed from `StorageOp`.
@@ -98,7 +95,6 @@ struct StorageModel {
   unsigned entries = 0;
   bool initialized = false;
   EntryLayout entry;
-  std::map<uint64_t, unsigned> valueWidths;
   std::vector<CapturedFunction> functions;
   std::vector<StorageOperation> operations;
   std::vector<StorageReset> resets;
@@ -149,8 +145,6 @@ struct PhysicalLayout {
   llvm::SmallVector<unsigned> groupOf, shifts;
 };
 
-int64_t storageGroupCost(llvm::ArrayRef<unsigned> group,
-                         const StorageAnalysis &analysis);
 mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
 mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageModel &storage);
 PhysicalLayout planStoragePhysicalLayout(const StorageAnalysis &analysis);

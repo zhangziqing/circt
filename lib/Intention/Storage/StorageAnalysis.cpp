@@ -12,10 +12,8 @@
 #include "circt/Dialect/Intention/StorageOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/Verifier.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include <algorithm>
 #include <optional>
@@ -173,8 +171,8 @@ circt::intention::analyzeStorage(ModuleOp module) {
 }
 
 // Static costs describe IR sites rather than measured execution frequencies.
-int64_t circt::intention::storageGroupCost(llvm::ArrayRef<unsigned> group,
-                                           const StorageAnalysis &analysis) {
+static int64_t storageGroupCost(llvm::ArrayRef<unsigned> group,
+                                const StorageAnalysis &analysis) {
   constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
@@ -273,27 +271,25 @@ circt::intention::analyzeStorage(const StorageModel &storage) {
   analysis.name = "Storage_" + std::to_string(storage.id);
   analysis.accesses.resize(analysis.entry.fields.size());
   unsigned site = 0;
-  auto mark = [&](StringRef path, bool write) {
-    auto field = storageMember(storage.entry, path);
+  auto mark = [&](unsigned offset, unsigned width, bool write) {
     unsigned at = site++;
-    for (auto slice : analysis.entry.slices(field.offset, field.width)) {
+    for (auto slice : analysis.entry.slices(offset, width)) {
       auto &access = analysis.accesses[slice.field];
       (write ? access.writes : access.reads).insert(at);
     }
   };
   for (const auto &op : storage.operations) {
     if (op.kind == StorageOpKind::Read || op.kind == StorageOpKind::ReadField)
-      mark(op.path, false);
+      mark(op.offset, op.width, false);
     if (op.kind == StorageOpKind::Write ||
         op.kind == StorageOpKind::WriteField ||
-        op.kind == StorageOpKind::CamWrite)
-      mark(op.path, true);
-    if (op.kind == StorageOpKind::Update ||
+        op.kind == StorageOpKind::CamWrite ||
+        op.kind == StorageOpKind::Update ||
         op.kind == StorageOpKind::UpdateField)
-      mark(op.path, true);
+      mark(op.offset, op.width, true);
   }
   for (const auto &reset : storage.resets)
-    mark(reset.field.path, true);
+    mark(reset.offset, reset.width, true);
   for (const auto &function : storage.functions) {
     auto circuit = *(*function.ir).getOps<firrtl::CircuitOp>().begin();
     auto module = *circuit.getOps<firrtl::FModuleOp>().begin();
@@ -304,13 +300,10 @@ circt::intention::analyzeStorage(const StorageModel &storage) {
           op.kind == StorageOpKind::Write ||
           op.kind == StorageOpKind::WriteField || op.function != function.id)
         continue;
-      auto field = storageMember(
-          storage.entry,
-          op.kind == StorageOpKind::UpdateField ||
-                  op.kind == StorageOpKind::ForeachField
-              ? op.path
-              : "");
-      offsets.insert(field.offset);
+      offsets.insert(op.kind == StorageOpKind::UpdateField ||
+                             op.kind == StorageOpKind::ForeachField
+                         ? op.offset
+                         : 0u);
     }
     if (offsets.empty()) {
       if (module.getPortType(0) != analysis.entry.type) {
@@ -498,8 +491,6 @@ LogicalResult circt::intention::prepareStorageEntryImpl(ModuleOp module) {
     return function.emitError(
         "C++ Entry requires nonempty passive integer fields with known widths");
   auto original = schema->type;
-  if (schema->width < 1)
-    return function.emitError("C++ Entry must have a positive known width");
   module->setAttr("cpp.entry_type", TypeAttr::get(original));
   auto packed = firrtl::UIntType::get(module.getContext(), schema->width);
   if (original == packed)
@@ -520,56 +511,35 @@ LogicalResult circt::intention::prepareStorageEntryImpl(ModuleOp module) {
   return success();
 }
 
-std::optional<EntryField> EntryLayout::member(llvm::StringRef path) const {
-  EntryField result{"", type, 0, width, {}};
-  while (!path.empty()) {
-    if (auto bundle = dyn_cast<firrtl::BundleType>(result.type)) {
-      unsigned offset = 0;
-      bool found = false;
-      for (unsigned i = bundle.getNumElements(); i-- > 0;) {
-        auto field = bundle.getElement(i);
-        auto prefix = ("." + field.name.getValue()).str();
-        if (path.starts_with(prefix) &&
-            (path.size() == prefix.size() || path[prefix.size()] == '.' ||
-             path[prefix.size()] == '[')) {
-          path = path.drop_front(prefix.size());
-          result.path += prefix;
-          result.offset += offset;
-          result.type = field.type;
-          result.indices.push_back(i);
-          found = true;
-          break;
+static std::pair<unsigned, unsigned>
+resolveFieldRange(const EntryLayout &entry, ArrayAttr path) {
+  firrtl::FIRRTLBaseType type = entry.type;
+  unsigned offset = 0;
+  if (path) {
+    for (Attribute step : path) {
+      if (auto name = dyn_cast<StringAttr>(step)) {
+        auto bundle = cast<firrtl::BundleType>(type);
+        bool found = false;
+        for (unsigned i = bundle.getNumElements(); i-- > 0;) {
+          auto field = bundle.getElement(i);
+          if (field.name == name) {
+            type = field.type;
+            found = true;
+            break;
+          }
+          offset += *firrtl::getBitWidth(field.type);
         }
-        offset += *firrtl::getBitWidth(field.type);
+        assert(found && "verified Storage bundle field");
+        (void)found;
+      } else {
+        auto vector = cast<firrtl::FVectorType>(type);
+        unsigned index = cast<IntegerAttr>(step).getValue().getZExtValue();
+        type = vector.getElementType();
+        offset += index * *firrtl::getBitWidth(type);
       }
-      if (!found)
-        return std::nullopt;
-    } else if (auto vector = dyn_cast<firrtl::FVectorType>(result.type)) {
-      if (!path.consume_front("["))
-        return std::nullopt;
-      auto close = path.find(']');
-      unsigned index = 0;
-      if (close == llvm::StringRef::npos ||
-          path.take_front(close).getAsInteger(10, index) ||
-          index >= vector.getNumElements())
-        return std::nullopt;
-      path = path.drop_front(close + 1);
-      result.path += "[" + std::to_string(index) + "]";
-      result.type = vector.getElementType();
-      result.offset += index * *firrtl::getBitWidth(result.type);
-      result.indices.push_back(index);
-    } else
-      return std::nullopt;
+    }
   }
-  result.width = *firrtl::getBitWidth(result.type);
-  return result;
-}
-
-EntryField circt::intention::storageMember(const EntryLayout &shape,
-                                           StringRef path) {
-  auto field = shape.member(path);
-  assert(field && "validated Storage field");
-  return *field;
+  return {offset, static_cast<unsigned>(*firrtl::getBitWidth(type))};
 }
 
 static EntryLayout entryLayout(Type type) {
@@ -578,25 +548,10 @@ static EntryLayout entryLayout(Type type) {
   return std::move(*value);
 }
 
-static std::string formatFieldPath(ArrayAttr path) {
-  std::string result;
-  if (path)
-    for (auto step : path) {
-      if (auto name = dyn_cast<StringAttr>(step))
-        result += "." + name.getValue().str();
-      else
-        result +=
-            "[" +
-            std::to_string(cast<IntegerAttr>(step).getValue().getZExtValue()) +
-            "]";
-    }
-  return result;
-}
-
-static uint64_t valueIdentity(Value value) {
-  auto id = intention::getValueId(value);
-  assert(id && "verified Intention value identity");
-  return *id;
+static unsigned logicalWidth(Value value) {
+  auto width = intention::getLogicalBitWidth(value.getType());
+  assert(width && "verified Intention logical value");
+  return static_cast<unsigned>(*width);
 }
 
 static StorageOpKind classifyStorageOp(Operation &op) {
@@ -622,9 +577,6 @@ static StorageOpKind classifyStorageOp(Operation &op) {
 
 llvm::Expected<std::vector<StorageModel>>
 circt::intention::readStorageModels(ModuleOp module) {
-  if (failed(verify(module)))
-    return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                   "invalid Intention IR");
   std::vector<StorageModel> models;
   llvm::DenseSet<uint64_t> ids;
   for (auto storage : module.getOps<intention::StorageOp>()) {
@@ -642,52 +594,37 @@ circt::intention::readStorageModels(ModuleOp module) {
     for (auto item : llvm::enumerate(storage.getInitial()))
       for (auto attr : cast<ArrayAttr>(item.value())) {
         auto field = cast<DictionaryAttr>(attr);
-        auto member = storageMember(
-            model.entry, formatFieldPath(field.getAs<ArrayAttr>("path")));
-        llvm::SmallString<64> decimal;
-        field.getAs<IntegerAttr>("value").getValue().toStringUnsigned(decimal);
-        model.resets.push_back(
-            {unsigned(item.index()), member, decimal.str().str()});
+        auto [offset, width] =
+            resolveFieldRange(model.entry, field.getAs<ArrayAttr>("path"));
+        model.resets.push_back({unsigned(item.index()), offset, width,
+                                field.getAs<IntegerAttr>("value").getValue()});
       }
     for (auto function :
-         storage.getBody().front().getOps<intention::FunctionOp>()) {
-      auto callback = readCapturedFunction(function);
-      if (!callback)
-        return callback.takeError();
-      model.functions.push_back(std::move(*callback));
-    }
+         storage.getBody().front().getOps<intention::FunctionOp>())
+      model.functions.push_back(readCapturedFunction(function));
     for (auto &op : storage.getBody().front()) {
-      if (isa<intention::FunctionOp>(op))
-        continue;
-      for (auto value : op.getResults())
-        model.valueWidths.emplace(
-            valueIdentity(value),
-            static_cast<unsigned>(
-                *intention::getLogicalBitWidth(value.getType())));
-      if (isa<intention::SignalOp, intention::ConstantOp>(op))
+      if (!intention::isStorageOperation(&op))
         continue;
       StorageOperation operation;
       operation.id = op.getAttrOfType<IntegerAttr>("id").getInt();
       operation.kind = classifyStorageOp(op);
-      operation.path = formatFieldPath(intention::getStorageFieldPath(&op));
+      std::tie(operation.offset, operation.width) =
+          resolveFieldRange(model.entry, intention::getStorageFieldPath(&op));
       auto operands = op.getOperands();
       if (isa<intention::WriteOp, intention::WriteFieldOp, intention::UpdateOp,
-              intention::UpdateFieldOp, intention::CamWriteOp>(op)) {
-        operation.guard = valueIdentity(operands.front());
+              intention::UpdateFieldOp, intention::CamWriteOp>(op))
         operands = operands.drop_front();
-      }
       if (intention::isStorageReadOp(&op) || intention::isStorageWriteOp(&op)) {
-        operation.index = valueIdentity(operands.front());
+        operation.indexWidth = logicalWidth(operands.front());
         operands = operands.drop_front();
       }
       if (intention::isStorageWriteOp(&op) || isa<intention::CamWriteOp>(op)) {
-        operation.value = valueIdentity(operands.front());
+        operation.valueWidth = logicalWidth(operands.front());
         operands = operands.drop_front();
       }
-      if (auto callee = op.getAttrOfType<FlatSymbolRefAttr>("callee")) {
-        auto callback = intention::lookupStorageFunction(storage, callee);
-        operation.function = callback.getId();
-      }
+      if (auto callee = op.getAttrOfType<FlatSymbolRefAttr>("callee"))
+        operation.function =
+            intention::lookupStorageFunction(storage, callee).getId();
       if (auto query = dyn_cast<intention::CamQueryOp>(op)) {
         operation.query = query.getQuery().str();
         operation.maxHits = query.getMaxHits();
@@ -695,9 +632,9 @@ circt::intention::readStorageModels(ModuleOp module) {
           operands = operands.drop_front();
       }
       for (auto operand : operands)
-        operation.parameters.push_back(valueIdentity(operand));
+        operation.parameterWidths.push_back(logicalWidth(operand));
       for (auto result : op.getResults())
-        operation.results.push_back(valueIdentity(result));
+        operation.resultWidths.push_back(logicalWidth(result));
       model.operations.push_back(std::move(operation));
     }
     models.push_back(std::move(model));

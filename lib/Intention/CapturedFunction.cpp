@@ -22,14 +22,13 @@ using namespace mlir;
 
 LogicalResult circt::intention::resolveIntentionBodies(
     ModuleOp module, StringRef directory, IntentionImporter import) {
+  bool resolved = false;
   auto result = module.walk([&](FunctionOp function) {
     auto source = function.getSourceFile();
     if (!source)
       return WalkResult::advance();
-    if (!function.getBody().front().empty()) {
-      function.emitOpError("cannot specify source_file beside a FIRRTL body");
-      return WalkResult::interrupt();
-    }
+    assert(function.getBody().front().empty() &&
+           "verified external callback body");
     SmallString<256> path(*source);
     if (!sys::path::is_absolute(path)) {
       path = directory;
@@ -55,18 +54,17 @@ LogicalResult circt::intention::resolveIntentionBodies(
         ->moveBefore(&function.getBody().front(),
                      function.getBody().front().end());
     function->removeAttr("source_file");
+    resolved = true;
     return WalkResult::advance();
   });
-  return result.wasInterrupted() ? failure() : verify(module);
+  if (result.wasInterrupted())
+    return failure();
+  return resolved ? verify(module) : success();
 }
 
-Expected<CapturedFunction>
-circt::intention::readCapturedFunction(FunctionOp function) {
-  if (function.getBody().front().empty()) {
-    function.emitOpError("unresolved callback source_file");
-    return createStringError(inconvertibleErrorCode(),
-                             "unresolved Intention callback");
-  }
+CapturedFunction circt::intention::readCapturedFunction(FunctionOp function) {
+  assert(!function.getBody().front().empty() &&
+         "resolved Intention callback body");
   CapturedFunction callback;
   callback.id = function.getId();
   callback.module = function.getModuleName().str();
@@ -76,7 +74,7 @@ circt::intention::readCapturedFunction(FunctionOp function) {
   for (auto input : function.getInputs())
     callback.inputTypes.push_back(cast<TypeAttr>(input).getValue());
   callback.outputType = function.getOutput();
-  return std::move(callback);
+  return callback;
 }
 
 bool circt::intention::isEquivalentCapturedFunction(

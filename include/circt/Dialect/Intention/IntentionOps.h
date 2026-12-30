@@ -54,10 +54,6 @@ mlir::Type getFieldType(mlir::Type type, mlir::ArrayAttr path);
 /// external or malformed.
 firrtl::FModuleOp getCallbackModule(FunctionOp function);
 
-/// Return the captured numeric value identity for \p value (from SignalOp,
-/// ConstantOp, or an op's result_ids attribute), or nullopt if unavailable.
-std::optional<int64_t> getValueId(mlir::Value value);
-
 } // namespace circt::intention
 
 #endif // CIRCT_DIALECT_INTENTION_INTENTIONOPS_H

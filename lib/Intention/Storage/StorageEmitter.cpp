@@ -417,12 +417,8 @@ LogicalResult circt::intention::exportStoragePredicateImpl(ModuleOp module,
   return success();
 }
 
-static std::string resetConstant(unsigned width, StringRef decimal) {
-  APInt bits;
-  const bool invalid = decimal.getAsInteger(10, bits);
-  assert(!invalid && "validated reset constant");
-  (void)invalid;
-  bits = bits.zextOrTrunc(width);
+static std::string resetConstant(unsigned width, const APInt &value) {
+  APInt bits = value.zextOrTrunc(width);
   auto word = [&](unsigned i) {
     return "UINT64_C(" +
            std::to_string(bits.extractBitsAsZExtValue(
@@ -450,11 +446,9 @@ static void emitReadFunctions(raw_ostream &os, const StorageModel &s,
   auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
   auto access = [&](const StorageOperation &op, StringRef index) {
     std::string method = "read";
-    if (op.kind == StorageOpKind::ReadField) {
-      auto field = storageMember(s.entry, op.path);
-      method = "readField<" + std::to_string(field.offset) + ", " +
-               std::to_string(field.width) + ">";
-    }
+    if (op.kind == StorageOpKind::ReadField)
+      method = "readField<" + std::to_string(op.offset) + ", " +
+               std::to_string(op.width) + ">";
     return current + "." + method + "(" + index.str() + ")";
   };
   std::set<std::string> emitted;
@@ -509,10 +503,9 @@ static void emitCycleFunction(raw_ostream &os, const StorageModel &s,
      << "[epoch != 0];\n  next = current;\n";
   unsigned index = 0;
   for (const auto &op : s.operations) {
-    auto field = storageMember(s.entry, op.path);
     if (op.kind == StorageOpKind::Write ||
         op.kind == StorageOpKind::WriteField) {
-      os << "  next.write<" << field.offset << ", " << field.width << ">(guard_"
+      os << "  next.write<" << op.offset << ", " << op.width << ">(guard_"
          << index << " != 0, index_" << index << ", value_" << index << ");\n";
       ++index;
     } else if (op.kind == StorageOpKind::Update ||
@@ -523,11 +516,9 @@ static void emitCycleFunction(raw_ostream &os, const StorageModel &s,
       if (op.kind == StorageOpKind::Update)
         os << "update(current, ";
       else if (op.kind == StorageOpKind::UpdateField)
-        os << "updateField<" << field.offset << ", " << field.width
-           << ">(current, ";
+        os << "updateField<" << op.offset << ", " << op.width << ">(current, ";
       else
-        os << "camWrite<" << field.offset << ", " << field.width
-           << ">(current, ";
+        os << "camWrite<" << op.offset << ", " << op.width << ">(current, ";
       os << "function_guard_" << suffix << " != 0, ";
       if (op.kind == StorageOpKind::CamWrite)
         os << "function_value_" << suffix << ", ";
@@ -537,7 +528,7 @@ static void emitCycleFunction(raw_ostream &os, const StorageModel &s,
               })->module;
       else
         os << "intention_function_" << op.function << "_columns{}";
-      for (unsigned i = 0; i < op.parameters.size(); ++i)
+      for (unsigned i = 0; i < op.parameterWidths.size(); ++i)
         os << ", function_parameter_" << suffix << "_" << i;
       os << ");\n";
     }
@@ -547,9 +538,8 @@ static void emitCycleFunction(raw_ostream &os, const StorageModel &s,
   else {
     os << "  if (reset != 0) {\n";
     for (const auto &r : s.resets)
-      os << "    next.write<" << r.field.offset << ", " << r.field.width
-         << ">(true, " << r.index << ", "
-         << resetConstant(r.field.width, r.value) << ");\n";
+      os << "    next.write<" << r.offset << ", " << r.width << ">(true, "
+         << r.index << ", " << resetConstant(r.width, r.value) << ");\n";
     os << "  }\n";
   }
   os << "}\n";
@@ -595,12 +585,11 @@ static std::string emitStorageQueryCpp(const StorageModel &s,
   auto callback =
       "intention_function_" + std::to_string(op.function) + "_columns{}";
   if (op.kind == StorageOpKind::ForeachField) {
-    auto field = storageMember(s.entry, op.path);
     const auto &function = *llvm::find_if(s.functions, [&](const auto &fn) {
       return fn.id == op.function;
     });
-    os << "  " << current << ".foreachFieldInto<" << field.offset << ", "
-       << field.width << ">(" << function.module
+    os << "  " << current << ".foreachFieldInto<" << op.offset << ", "
+       << op.width << ">(" << function.module
        << ", [&](std::size_t, const auto &value) { append(value); }" << values
        << ");\n";
   } else if (op.kind == StorageOpKind::Foreach)

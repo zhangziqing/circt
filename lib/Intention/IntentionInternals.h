@@ -82,8 +82,7 @@ mlir::LogicalResult resolveIntentionBodies(mlir::ModuleOp module,
 
 /// Materialize a verified, resolved `intention.function` into a standalone
 /// `CapturedFunction` view.
-llvm::Expected<CapturedFunction>
-readCapturedFunction(intention::FunctionOp function);
+CapturedFunction readCapturedFunction(intention::FunctionOp function);
 
 /// Return true if two captured callbacks have identical signatures, module
 /// names, and structurally equivalent FIRRTL IR (ignoring locations).
@@ -98,8 +97,6 @@ bool isEquivalentCapturedFunction(const CapturedFunction &lhs,
 class CircuitComposer {
 public:
   explicit CircuitComposer(firrtl::CircuitOp circuit);
-
-  firrtl::CircuitOp getCircuit() const { return circuit; }
 
   /// Resolve \p instancePath from the circuit top, cloning shared modules when
   /// multiple instances reference the same definition so each Intention

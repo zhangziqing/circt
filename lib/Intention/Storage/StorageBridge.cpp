@@ -260,8 +260,8 @@ storageCyclePorts(const StorageModel &storage) {
         op.kind == StorageOpKind::WriteField) {
       auto suffix = std::to_string(index++);
       ports.push_back({"guard_" + suffix, 1});
-      ports.push_back({"index_" + suffix, storage.valueWidths.at(op.index)});
-      ports.push_back({"value_" + suffix, storage.valueWidths.at(op.value)});
+      ports.push_back({"index_" + suffix, op.indexWidth});
+      ports.push_back({"value_" + suffix, op.valueWidth});
     } else if (op.kind == StorageOpKind::Update ||
                op.kind == StorageOpKind::UpdateField ||
                op.kind == StorageOpKind::CamWrite) {
@@ -272,13 +272,12 @@ storageCyclePorts(const StorageModel &storage) {
   for (const auto *op : updates) {
     auto suffix = std::to_string(op->id);
     ports.push_back({"function_guard_" + suffix, 1});
-    for (unsigned i = 0; i < op->parameters.size(); ++i)
+    for (unsigned i = 0; i < op->parameterWidths.size(); ++i)
       ports.push_back(
           {"function_parameter_" + suffix + "_" + std::to_string(i),
-           storage.valueWidths.at(op->parameters[i])});
+           op->parameterWidths[i]});
     if (op->kind == StorageOpKind::CamWrite)
-      ports.push_back(
-          {"function_value_" + suffix, storage.valueWidths.at(op->value)});
+      ports.push_back({"function_value_" + suffix, op->valueWidth});
   }
   return ports;
 }
@@ -298,7 +297,7 @@ circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
       bridge.kind = op.kind == StorageOpKind::Read
                         ? StorageBridgeKind::Read
                         : StorageBridgeKind::ReadField;
-      bridge.width = storageMember(storage.entry, op.path).width;
+      bridge.width = op.width;
       reads.push_back(bridge.width);
     } else if (op.kind == StorageOpKind::Foreach ||
                op.kind == StorageOpKind::ForeachField ||
@@ -306,10 +305,8 @@ circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
       bridge.kind = StorageBridgeKind::Query;
       bridge.function = op.function;
       bridge.overflow = op.query == "ReadMatches";
-      for (auto id : op.parameters)
-        bridge.parameters.push_back(storage.valueWidths.at(id));
-      for (auto id : op.results)
-        bridge.results.push_back(storage.valueWidths.at(id));
+      bridge.parameters = op.parameterWidths;
+      bridge.results = op.resultWidths;
     } else
       continue;
     requests.push_back(std::move(bridge));

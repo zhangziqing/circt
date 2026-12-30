@@ -135,22 +135,6 @@ firrtl::FModuleOp circt::intention::getCallbackModule(FunctionOp function) {
   return *modules.begin();
 }
 
-std::optional<int64_t> circt::intention::getValueId(Value value) {
-  auto *owner = value.getDefiningOp();
-  if (!owner)
-    return std::nullopt;
-  if (isa<SignalOp, ConstantOp>(owner)) {
-    if (auto id = owner->getAttrOfType<IntegerAttr>("id"))
-      return id.getInt();
-    return std::nullopt;
-  }
-  auto result = cast<OpResult>(value);
-  auto ids = owner->getAttrOfType<DenseI64ArrayAttr>("result_ids");
-  if (!ids || result.getResultNumber() >= ids.size())
-    return std::nullopt;
-  return ids[result.getResultNumber()];
-}
-
 LogicalResult FunctionOp::verifyRegions() {
   if (!isValidCallbackIdentifier(getModuleName()))
     return emitOpError("invalid Intention function module identifier");
