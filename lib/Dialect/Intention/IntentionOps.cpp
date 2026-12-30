@@ -235,6 +235,23 @@ LogicalResult StorageOp::verifyRegions() {
     if (auto function = dyn_cast<FunctionOp>(op)) {
       if (!functions.insert(function.getId()).second)
         return function.emitOpError("duplicate Storage function identity");
+      if (function.getInputs().empty())
+        return function.emitOpError(
+            "Storage callback requires an entry or field input");
+      if (!function.getBody().front().empty()) {
+        auto circuits = function.getBody().front().getOps<firrtl::CircuitOp>();
+        if (llvm::hasSingleElement(circuits)) {
+          auto modules = (*circuits.begin()).getOps<firrtl::FModuleOp>();
+          if (llvm::hasSingleElement(modules)) {
+            auto module = *modules.begin();
+            auto first = dyn_cast<TypeAttr>(function.getInputs()[0]);
+            if (module.getNumPorts() > 0 && first &&
+                module.getPortType(0) != first.getValue())
+              return function.emitOpError(
+                  "invalid captured Storage callback entry input");
+          }
+        }
+      }
       continue;
     }
     auto id = op.getAttrOfType<IntegerAttr>("id");
@@ -280,9 +297,8 @@ LogicalResult FunctionOp::verifyRegions() {
   auto name = getModuleName();
   if (name.empty() || (!llvm::isAlpha(name.front()) && name.front() != '_') ||
       !llvm::all_of(name, [](char c) { return llvm::isAlnum(c) || c == '_'; }))
-    return emitOpError("invalid Storage function module identifier");
-  if (getIdAttr().getInt() < 0 || getInputs().empty() ||
-      !logicalType(getOutput()))
+    return emitOpError("invalid Intention function module identifier");
+  if (getIdAttr().getInt() < 0 || !logicalType(getOutput()))
     return emitOpError("requires a typed callback signature");
   for (auto input : getInputs()) {
     auto type = dyn_cast<TypeAttr>(input);
@@ -308,22 +324,21 @@ LogicalResult FunctionOp::verifyRegions() {
   auto module = *modules.begin();
   if (module.getName() != getModuleName() ||
       module.getNumPorts() != getInputs().size() + 1)
-    return emitOpError("invalid captured Storage ports");
+    return emitOpError("invalid captured callback ports");
   for (auto input : llvm::enumerate(getInputs())) {
     auto type = cast<TypeAttr>(input.value()).getValue();
     auto actual = module.getPortType(input.index());
     if (module.getPortDirection(input.index()) != firrtl::Direction::In ||
         (actual != type &&
-         (input.index() == 0 ||
-          actual != firrtl::UIntType::get(getContext(), width(type)))))
-      return emitOpError("invalid captured Storage input");
+         actual != firrtl::UIntType::get(getContext(), width(type))))
+      return emitOpError("invalid captured callback input");
   }
   unsigned output = getInputs().size();
   if (module.getPortDirection(output) != firrtl::Direction::Out ||
       (module.getPortType(output) != getOutput() &&
        module.getPortType(output) !=
            firrtl::UIntType::get(getContext(), width(getOutput()))))
-    return emitOpError("invalid captured Storage output");
+    return emitOpError("invalid captured callback output");
   return success();
 }
 LogicalResult SignalOp::verify() {

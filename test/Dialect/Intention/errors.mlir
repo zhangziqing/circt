@@ -52,3 +52,25 @@ module {
     synchronous = true, active_high = true, initialized = false, initial = []}
     : () -> ()
 }
+
+// -----
+
+module {
+  "intention.storage"() ({
+    // expected-error @+1 {{invalid captured Storage callback entry input}}
+    "intention.function"() ({
+      firrtl.circuit "PackedEntry" {
+        firrtl.module @PackedEntry(in %entry: !firrtl.uint<8>, out %result: !firrtl.uint<1>) {
+          %c = firrtl.constant 1 : !firrtl.uint<1>
+          firrtl.strictconnect %result, %c : !firrtl.uint<1>
+        }
+      }
+    }) {sym_name = "fn0", id = 0 : i64, module_name = "PackedEntry",
+      inputs = [!firrtl.bundle<a: uint<8>>], output = !firrtl.uint<1>} : () -> ()
+  }) {sym_name = "storage_0", id = 0 : i64, entries = 1 : i64,
+    entry = !firrtl.bundle<a: uint<8>>, packing = "chisel-asUInt-lsb-first-v1",
+    clock = {target = "~Top|Top>clock", type = !firrtl.uint<1>},
+    reset = {target = "~Top|Top>reset", type = !firrtl.uint<1>},
+    synchronous = true, active_high = true, initialized = false, initial = []}
+    : () -> ()
+}
