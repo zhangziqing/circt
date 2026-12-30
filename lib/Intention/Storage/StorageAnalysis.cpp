@@ -466,7 +466,7 @@ FailureOr<EntryLayout> circt::intention::getStorageEntry(ModuleOp module) {
   return schema;
 }
 
-LogicalResult circt::intention::prepareStorageEntryImpl(ModuleOp module) {
+LogicalResult circt::intention::prepareStorageEntry(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
   if (circuits.empty())
     return success();
@@ -575,16 +575,13 @@ static StorageOpKind classifyStorageOp(Operation &op) {
       });
 }
 
-llvm::Expected<std::vector<StorageModel>>
+FailureOr<std::vector<StorageModel>>
 circt::intention::readStorageModels(ModuleOp module) {
   std::vector<StorageModel> models;
   llvm::DenseSet<uint64_t> ids;
   for (auto storage : module.getOps<intention::StorageOp>()) {
-    if (!ids.insert(storage.getId()).second) {
-      storage.emitOpError("duplicate Storage identity");
-      return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                     "duplicate Storage identity");
-    }
+    if (!ids.insert(storage.getId()).second)
+      return storage.emitOpError("duplicate Storage identity");
     StorageModel model;
     model.operation = storage;
     model.id = storage.getId();
@@ -643,11 +640,9 @@ circt::intention::readStorageModels(ModuleOp module) {
   for (auto &model : models)
     for (auto &callback : model.functions) {
       auto [found, inserted] = functions.emplace(callback.id, &callback);
-      if (!inserted && !isEquivalentCapturedFunction(*found->second, callback)) {
-        model.operation.emitOpError("conflicting global Storage function");
-        return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                       "conflicting Storage callback");
-      }
+      if (!inserted && !isEquivalentCapturedFunction(*found->second, callback))
+        return model.operation.emitOpError(
+            "conflicting global Storage function");
     }
   llvm::sort(models, [](auto &a, auto &b) { return a.id < b.id; });
   return models;

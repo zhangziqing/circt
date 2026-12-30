@@ -14,7 +14,6 @@
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 #include <string>
 
@@ -24,7 +23,7 @@ namespace circt::intention {
 enum class IntentionCompileKind { Function, Predicate };
 
 /// Lower and emit a captured FIRRTL callback circuit into C++17 source.
-using IntentionCompiler = llvm::function_ref<llvm::Expected<std::string>(
+using IntentionCompiler = llvm::function_ref<mlir::FailureOr<std::string>(
     mlir::ModuleOp, IntentionCompileKind)>;
 
 /// Import an external FIRRTL callback source buffer into a fresh MLIR module.
@@ -32,20 +31,14 @@ using IntentionImporter =
     llvm::function_ref<mlir::OwningOpRef<mlir::ModuleOp>(llvm::StringRef)>;
 
 /// Compile captured Intention contracts in memory, ready for publication after
-/// lowering. Resolves callback bodies and records bridge metadata in \p module.
-/// A supplied \p design receives FIRRTL bridge instances and their connections.
-/// Both IR modules are modified in place; failure may leave partial edits.
-llvm::Expected<IntentionArtifacts>
+/// lowering. Resolves callback bodies in \p module. A supplied \p design
+/// receives FIRRTL bridge instances and their connections. Both IR modules are
+/// modified in place; failure emits MLIR diagnostics and may leave partial
+/// edits.
+mlir::FailureOr<IntentionArtifacts>
 compileIntention(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
                  IntentionCompiler compile, IntentionImporter import,
                  mlir::ModuleOp design = {}, bool batchReads = false);
-
-/// Compile captured Intention contracts and write artifacts under \p directory.
-mlir::LogicalResult exportIntention(mlir::ModuleOp module,
-                                    llvm::StringRef directory,
-                                    llvm::StringRef sourceDirectory,
-                                    IntentionCompiler compile,
-                                    IntentionImporter import);
 
 /// Emit the shared C++ layout and grouped state template for a Storage context.
 mlir::LogicalResult exportStorageLayout(mlir::ModuleOp module,

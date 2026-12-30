@@ -11,43 +11,13 @@
 
 using namespace circt;
 using namespace circt::intention;
-using namespace llvm;
 using namespace mlir;
 
-Expected<IntentionArtifacts>
+FailureOr<IntentionArtifacts>
 circt::intention::compileIntention(ModuleOp module, StringRef sourceDirectory,
                                    IntentionCompiler compile,
                                    IntentionImporter import, ModuleOp design,
                                    bool batchReads) {
   return compileStorageContracts(module, sourceDirectory, compile, import,
                                  design, batchReads);
-}
-
-LogicalResult circt::intention::exportIntention(ModuleOp module,
-                                                StringRef directory,
-                                                StringRef sourceDirectory,
-                                                IntentionCompiler compile,
-                                                IntentionImporter import) {
-  return exportStorageContracts(module, directory, sourceDirectory, compile,
-                                import);
-}
-
-LogicalResult circt::intention::exportStorageLayout(ModuleOp module,
-                                                    raw_ostream &os) {
-  return exportStorageLayoutImpl(module, os);
-}
-
-LogicalResult circt::intention::prepareStorageEntry(ModuleOp module) {
-  return prepareStorageEntryImpl(module);
-}
-
-LogicalResult circt::intention::exportStorageCallback(ModuleOp module,
-                                                      raw_ostream &os) {
-  return exportStorageCallbackImpl(module, os);
-}
-
-LogicalResult circt::intention::exportStoragePredicate(ModuleOp module,
-                                                       raw_ostream &os,
-                                                       bool disableFilter) {
-  return exportStoragePredicateImpl(module, os, disableFilter);
 }

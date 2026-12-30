@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Storage/StorageInternals.h"
+#include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Verifier.h"
@@ -22,32 +23,43 @@ using namespace circt::intention;
 using namespace llvm;
 using namespace mlir;
 
-LogicalResult circt::intention::exportStorageCallbackImpl(ModuleOp module,
-                                                          raw_ostream &os) {
+LogicalResult circt::intention::exportStorageCallback(ModuleOp module,
+                                                      raw_ostream &os) {
   auto entry = getStorageEntry(module);
   if (failed(entry))
     return failure();
+  auto function = ExportCpp::findSingleCppModule(module);
+  if (failed(function))
+    return failure();
   std::string generatedCode;
   raw_string_ostream generatedOS(generatedCode);
-  if (failed(ExportCpp::exportCpp(module, generatedOS)))
+  if (failed(ExportCpp::exportCpp(*function, generatedOS)))
     return failure();
-  if (!entry->fields.empty() &&
-      failed(emitStorageColumnsFunction(module, *entry, generatedOS)))
-    return failure();
+  if (!entry->fields.empty()) {
+    auto &body = function->getBody().front();
+    if (body.getNumArguments() == 0 ||
+        entry->width !=
+            cast<IntegerType>(body.getArgument(0).getType()).getWidth())
+      return module.emitError(
+          "column emission requires a complete Entry layout");
+    if (failed(emitStorageColumnsFunction(*function, *entry, generatedOS)))
+      return failure();
+  }
   os << generatedOS.str();
   return success();
 }
 
-LogicalResult circt::intention::exportStorageLayoutImpl(ModuleOp module,
-                                                        raw_ostream &os) {
+LogicalResult circt::intention::exportStorageLayout(ModuleOp module,
+                                                    raw_ostream &os) {
   auto analysis = analyzeStorage(module);
   if (failed(analysis))
     return failure();
-  return emitStorageLayout(analysis->entry, analysis->name,
-                           planStoragePhysicalLayout(*analysis), os);
+  emitStorageLayout(analysis->entry, analysis->name,
+                    planStoragePhysicalLayout(*analysis), os);
+  return success();
 }
 
-static Expected<IntentionArtifacts>
+static FailureOr<IntentionArtifacts>
 compileStorageModels(ArrayRef<StorageModel> models, IntentionCompiler compile,
                      ModuleOp design, bool batchReads) {
   IntentionArtifacts files;
@@ -56,8 +68,8 @@ compileStorageModels(ArrayRef<StorageModel> models, IntentionCompiler compile,
   std::vector<std::vector<StorageBridge>> interfaces;
   for (const auto &s : models) {
     auto prepared = prepareStorageInterfaces(s);
-    if (!prepared)
-      return prepared.takeError();
+    if (failed(prepared))
+      return failure();
     for (const auto &bridge : *prepared)
       files[bridge.name + ".sv"] = emitStorageBridgeSV(bridge, bridge.name);
     interfaces.push_back(std::move(*prepared));
@@ -69,29 +81,24 @@ compileStorageModels(ArrayRef<StorageModel> models, IntentionCompiler compile,
       functions.emplace(f.id, &f);
     auto analysis = analyzeStorage(s);
     if (failed(analysis))
-      return createStringError(inconvertibleErrorCode(),
-                               "Storage analysis failed");
+      return failure();
     std::string layout;
     raw_string_ostream layoutOS(layout);
-    if (failed(emitStorageLayout(analysis->entry, analysis->name,
-                                 planStoragePhysicalLayout(*analysis),
-                                 layoutOS)))
-      return createStringError(inconvertibleErrorCode(),
-                               "Storage layout emission failed");
+    emitStorageLayout(analysis->entry, analysis->name,
+                      planStoragePhysicalLayout(*analysis), layoutOS);
     files["storage_layout_" + std::to_string(s.id) + ".hpp"] =
         std::move(layout);
   }
   if (design &&
       failed(composeStorageContracts(design, models, interfaces, batchReads)))
-    return createStringError(inconvertibleErrorCode(),
-                             "Storage circuit composition failed");
+    return failure();
   for (const auto &item : functions) {
     const auto &f = *item.second;
     bool predicate = predicates.count(f.id);
     auto source = compile(*f.ir, predicate ? IntentionCompileKind::Predicate
                                            : IntentionCompileKind::Function);
-    if (!source)
-      return source.takeError();
+    if (failed(source))
+      return failure();
     auto path = "storage_functions/function_" + std::to_string(f.id) + ".hpp";
     files[path] = std::move(*source);
   }
@@ -103,42 +110,27 @@ compileStorageModels(ArrayRef<StorageModel> models, IntentionCompiler compile,
   raw_string_ostream runtimeStream(runtime);
   emitStorageRuntime(runtimeStream);
   files["storage.hpp"] = std::move(runtime);
-  return std::move(files);
+  return files;
 }
 
-Expected<IntentionArtifacts> circt::intention::compileStorageContracts(
+FailureOr<IntentionArtifacts> circt::intention::compileStorageContracts(
     ModuleOp module, StringRef sourceDirectory, IntentionCompiler compile,
     IntentionImporter import, ModuleOp design, bool batchReads) {
   if (failed(verify(module)))
-    return createStringError(inconvertibleErrorCode(), "invalid Intention IR");
+    return failure();
   for (auto &op : *module.getBody())
-    if (!isa<StorageOp>(op)) {
-      op.emitError("expected captured Intention Storage contract");
-      return createStringError(inconvertibleErrorCode(),
-                               "invalid Storage compilation input");
-    }
+    if (!isa<StorageOp>(op))
+      return op.emitError("expected captured Intention Storage contract");
   if (failed(resolveIntentionBodies(module, sourceDirectory, import)))
-    return createStringError(inconvertibleErrorCode(),
-                             "Storage callback import failed");
+    return failure();
   auto models = readStorageModels(module);
-  if (!models)
-    return models.takeError();
+  if (failed(models))
+    return failure();
   auto compiled = compileStorageModels(*models, compile, design, batchReads);
-  if (!compiled)
-    return compiled.takeError();
+  if (failed(compiled))
+    return failure();
   IntentionArtifacts files = std::move(*compiled);
   raw_string_ostream stream(files["intention.mlir"]);
   module.print(stream, OpPrintingFlags().enableDebugInfo());
   return files;
-}
-
-LogicalResult circt::intention::exportStorageContracts(
-    ModuleOp module, StringRef directory, StringRef sourceDirectory,
-    IntentionCompiler compile, IntentionImporter import) {
-  if (directory.empty())
-    return module.emitError("Storage compilation requires --cpp-storage-dir");
-  auto files = compileStorageContracts(module, sourceDirectory, compile, import);
-  if (!files)
-    return module.emitError(toString(files.takeError()));
-  return writeIntentionArtifacts(module, directory, *files);
 }

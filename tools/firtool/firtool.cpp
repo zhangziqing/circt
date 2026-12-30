@@ -391,7 +391,7 @@ importIntentionCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
   parser.scalarizeExtModules = scalarizeExtModules;
   return importFIRFile(source, &context, timer, parser);
 }
-static Expected<std::string>
+static FailureOr<std::string>
 compileIntentionCircuit(ModuleOp module, firtool::FirtoolOptions &options,
                         TimingScope &ts,
                         intention::IntentionCompileKind kind) {
@@ -399,22 +399,19 @@ compileIntentionCircuit(ModuleOp module, firtool::FirtoolOptions &options,
   std::string result;
   raw_string_ostream os(result);
   if (failed(intention::prepareStorageEntry(module)))
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage callback Entry");
+    return failure();
   PassManager pm(&context);
   if (failed(configureLowering(pm, ts)) ||
       failed(firtool::populatePreprocessTransforms(pm, options)) ||
       failed(populateFIRRTLCore(pm, options, "storage.fir", true)) ||
       failed(pm.run(module)))
-    return createStringError(inconvertibleErrorCode(),
-                             "Storage callback lowering failed");
+    return failure();
   auto emitted =
       kind == intention::IntentionCompileKind::Predicate
           ? intention::exportStoragePredicate(module, os, cppDisableFilter)
           : intention::exportStorageCallback(module, os);
   if (failed(emitted))
-    return createStringError(inconvertibleErrorCode(),
-                             "Storage callback emission failed");
+    return failure();
   return result;
 }
 
@@ -429,17 +426,24 @@ static LogicalResult processBuffer(
       return emitError(
           UnknownLoc::get(&context),
           "Storage compilation requires --emit-cpp without other C++ modes");
+    if (cppIntentionDirectory.empty())
+      return emitError(UnknownLoc::get(&context),
+                       "Storage compilation requires --cpp-storage-dir");
     auto module = parseSourceFile<ModuleOp>(sourceMgr, &context);
     if (!module)
       return failure();
-    return intention::exportIntention(
-        *module, cppIntentionDirectory, sys::path::parent_path(inputFilename),
+    auto artifacts = intention::compileIntention(
+        *module, sys::path::parent_path(inputFilename),
         [&](ModuleOp callback, intention::IntentionCompileKind kind) {
           return compileIntentionCircuit(callback, firtoolOptions, ts, kind);
         },
         [&](StringRef input) {
           return importIntentionCircuit(context, ts, input);
         });
+    if (failed(artifacts))
+      return failure();
+    return intention::writeIntentionArtifacts(*module, cppIntentionDirectory,
+                                              *artifacts);
   }
 
   // Add the annotation file if one was explicitly specified.
@@ -506,8 +510,8 @@ static LogicalResult processBuffer(
           return importIntentionCircuit(context, ts, input);
         },
         *module, intentionBatchReads);
-    if (!artifacts)
-      return module->emitError(toString(artifacts.takeError()));
+    if (failed(artifacts))
+      return failure();
     intentionArtifacts = std::move(*artifacts);
   }
 

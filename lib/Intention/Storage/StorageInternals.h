@@ -20,13 +20,16 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <vector>
+
+namespace circt::hw {
+class HWModuleOp;
+} // namespace circt::hw
 
 namespace circt::intention {
 
@@ -100,7 +103,7 @@ struct StorageModel {
   std::vector<StorageReset> resets;
 };
 
-llvm::Expected<std::vector<StorageModel>>
+mlir::FailureOr<std::vector<StorageModel>>
 readStorageModels(mlir::ModuleOp module);
 
 /// Conjunctive factor analysis over 1-bit Storage Entry columns.
@@ -171,7 +174,7 @@ struct StorageBridge {
 
 std::string emitStorageBridgeSV(const StorageBridge &bridge,
                                 llvm::StringRef name);
-llvm::Expected<std::vector<StorageBridge>>
+mlir::FailureOr<std::vector<StorageBridge>>
 prepareStorageInterfaces(const StorageModel &storage);
 mlir::LogicalResult
 composeStorageContracts(mlir::ModuleOp design,
@@ -179,13 +182,11 @@ composeStorageContracts(mlir::ModuleOp design,
                         llvm::ArrayRef<std::vector<StorageBridge>> interfaces,
                         bool batchReads);
 
-mlir::LogicalResult emitStorageColumnsFunction(mlir::ModuleOp module,
+mlir::LogicalResult emitStorageColumnsFunction(hw::HWModuleOp module,
                                                const EntryLayout &entry,
                                                llvm::raw_ostream &os);
-mlir::LogicalResult emitStorageLayout(const EntryLayout &entry,
-                                      llvm::StringRef name,
-                                      const PhysicalLayout &layout,
-                                      llvm::raw_ostream &os);
+void emitStorageLayout(const EntryLayout &entry, llvm::StringRef name,
+                       const PhysicalLayout &layout, llvm::raw_ostream &os);
 std::string emitStorageExecutionCpp(
     llvm::ArrayRef<StorageModel> models,
     llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
@@ -194,23 +195,10 @@ std::string emitStorageFunctionBindings(
     const std::map<uint64_t, const CapturedFunction *> &functions,
     const std::set<uint64_t> &predicates);
 
-llvm::Expected<IntentionArtifacts>
+mlir::FailureOr<IntentionArtifacts>
 compileStorageContracts(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
                         IntentionCompiler compile, IntentionImporter import,
                         mlir::ModuleOp design = {}, bool batchReads = false);
-mlir::LogicalResult exportStorageContracts(mlir::ModuleOp module,
-                                           llvm::StringRef directory,
-                                           llvm::StringRef sourceDirectory,
-                                           IntentionCompiler compile,
-                                           IntentionImporter import);
-mlir::LogicalResult exportStorageLayoutImpl(mlir::ModuleOp module,
-                                            llvm::raw_ostream &os);
-mlir::LogicalResult prepareStorageEntryImpl(mlir::ModuleOp module);
-mlir::LogicalResult exportStorageCallbackImpl(mlir::ModuleOp module,
-                                              llvm::raw_ostream &os);
-mlir::LogicalResult exportStoragePredicateImpl(mlir::ModuleOp module,
-                                               llvm::raw_ostream &os,
-                                               bool disableFilter = false);
 
 } // namespace circt::intention
 

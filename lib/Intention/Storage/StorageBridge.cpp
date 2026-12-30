@@ -170,14 +170,13 @@ static std::string storageSymbol(StringRef kind, uint64_t storage) {
   return ("intention_storage_" + kind + "_" + llvm::Twine(storage)).str();
 }
 
-static llvm::Expected<StorageBridge>
-prepareStorageBridge(StorageBridge bridge) {
+static FailureOr<StorageBridge>
+prepareStorageBridge(StorageBridge bridge, Operation *locOp) {
   uint64_t total = 0;
   for (auto width : bridge.results)
     total += uint64_t(width) + 63;
   if (total > unsigned(std::numeric_limits<int>::max()))
-    return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                   "Storage result packing overflow");
+    return locOp->emitError("Storage result packing overflow");
   switch (bridge.kind) {
   case StorageBridgeKind::Read:
   case StorageBridgeKind::ReadField:
@@ -282,8 +281,9 @@ storageCyclePorts(const StorageModel &storage) {
   return ports;
 }
 
-llvm::Expected<std::vector<StorageBridge>>
+FailureOr<std::vector<StorageBridge>>
 circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
+  auto storageOp = storage.operation;
   std::vector<StorageBridge> requests;
   std::vector<unsigned> reads;
   for (const auto &op : storage.operations) {
@@ -292,8 +292,7 @@ circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
     bridge.op = op.id;
     if (op.kind == StorageOpKind::Read || op.kind == StorageOpKind::ReadField) {
       if (reads.size() == unsigned(std::numeric_limits<int>::max()))
-        return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                       "Storage read batch count overflow");
+        return storageOp.emitOpError("Storage read batch count overflow");
       bridge.kind = op.kind == StorageOpKind::Read
                         ? StorageBridgeKind::Read
                         : StorageBridgeKind::ReadField;
@@ -337,9 +336,9 @@ circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
       cycle.guards.push_back("function_guard_" + std::to_string(op.id));
   requests.push_back(std::move(cycle));
   for (auto &bridge : requests) {
-    auto prepared = prepareStorageBridge(std::move(bridge));
-    if (!prepared)
-      return prepared.takeError();
+    auto prepared = prepareStorageBridge(std::move(bridge), storage.operation);
+    if (failed(prepared))
+      return failure();
     bridge = std::move(*prepared);
   }
   return requests;

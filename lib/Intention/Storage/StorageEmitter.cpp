@@ -77,18 +77,15 @@ private:
 } // namespace
 
 LogicalResult circt::intention::emitStorageColumnsFunction(
-    ModuleOp module, const EntryLayout &entry, raw_ostream &os) {
-  auto function = findSingleCppModule(module);
-  if (failed(function))
-    return failure();
-  auto &body = function->getBody().front();
-  auto argType = body.getNumArguments()
-                     ? dyn_cast<IntegerType>(body.getArgument(0).getType())
-                     : IntegerType();
-  if (entry.fields.empty() || !argType || entry.width != argType.getWidth())
-    return module.emitError("column emission requires a complete Entry layout");
+    hw::HWModuleOp function, const EntryLayout &entry, raw_ostream &os) {
+  assert(!entry.fields.empty() && "column emission requires Entry fields");
+  assert(function.getBody().front().getNumArguments() > 0 &&
+         entry.width == cast<IntegerType>(
+                            function.getBody().front().getArgument(0).getType())
+                            .getWidth() &&
+         "validated Storage Entry port");
   StorageColumnsHook hook(entry);
-  return ExportCpp::exportCpp(*function, os, &hook);
+  return ExportCpp::exportCpp(function, os, &hook);
 }
 
 static std::string memberName(StringRef name) {
@@ -140,10 +137,10 @@ static std::string valuePath(const EntryLayout &entry,
   return path;
 }
 
-LogicalResult circt::intention::emitStorageLayout(const EntryLayout &entry,
-                                                  StringRef name,
-                                                  const PhysicalLayout &layout,
-                                                  raw_ostream &os) {
+void circt::intention::emitStorageLayout(const EntryLayout &entry,
+                                         StringRef name,
+                                         const PhysicalLayout &layout,
+                                         raw_ostream &os) {
   const auto &groups = layout.groups;
   os << "#pragma once\n";
   emitBitsRuntime(os);
@@ -251,7 +248,6 @@ LogicalResult circt::intention::emitStorageLayout(const EntryLayout &entry,
   };
 )cpp";
   os << "};\n";
-  return success();
 }
 
 namespace {
@@ -329,46 +325,48 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
   pm.addPass(createCSEPass());
   if (failed(pm.run(*copy)))
     return failure();
-  if (failed(ExportCpp::exportCpp(*copy, os)))
+  if (failed(ExportCpp::exportCpp(module, os)))
     return failure();
-  return entry ? emitStorageColumnsFunction(*copy, *entry, os) : success();
+  return entry ? emitStorageColumnsFunction(module, *entry, os) : success();
 }
 } // namespace
 
-LogicalResult circt::intention::exportStoragePredicateImpl(ModuleOp module,
-                                                           raw_ostream &os,
-                                                           bool disableFilter) {
+LogicalResult circt::intention::exportStoragePredicate(ModuleOp module,
+                                                       raw_ostream &os,
+                                                       bool disableFilter) {
   auto entry = getStorageEntry(module);
   if (failed(entry))
     return failure();
   if (entry->fields.empty())
     return module.emitError(
         "C++ predicate contract requires a typed Entry input");
+  auto hwModule = ExportCpp::findSingleCppModule(module);
+  if (failed(hwModule))
+    return failure();
   // Validate the complete function, including logic removed by factorization.
   std::string original;
   raw_string_ostream originalOS(original);
-  if (failed(ExportCpp::exportCpp(module, originalOS)))
+  if (failed(ExportCpp::exportCpp(*hwModule, originalOS)))
     return failure();
-  if (failed(emitStorageColumnsFunction(module, *entry, originalOS)))
-    return failure();
-  auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
-  auto &body = hwModule.getBody().front();
+  auto &body = hwModule->getBody().front();
   if (body.getNumArguments() == 0)
-    return hwModule.emitError("C++ predicate requires a typed Entry input");
+    return hwModule->emitError("C++ predicate requires a typed Entry input");
   auto result = body.getTerminator()->getOperand(0);
   if (!result.getType().isInteger(1))
-    return hwModule.emitError("predicate result must be one bit");
+    return hwModule->emitError("predicate result must be one bit");
   if (entry->width !=
       cast<IntegerType>(body.getArgument(0).getType()).getWidth())
-    return hwModule.emitError(
+    return hwModule->emitError(
         "predicate Entry type does not match its packed port");
+  if (failed(emitStorageColumnsFunction(*hwModule, *entry, originalOS)))
+    return failure();
   std::string generated = originalOS.str();
   raw_string_ostream generatedOS(generated);
   PredicateEmitter analysis(body.getArgument(0), *entry);
   // Avoid reserved C++ identifiers when helper suffixes follow an underscore.
-  if (!disableFilter && !hwModule.getName().endswith("_"))
+  if (!disableFilter && !hwModule->getName().endswith("_"))
     analysis.collect(result);
-  auto symbol = hwModule.getName();
+  auto symbol = hwModule->getName();
   if (!analysis.factors.empty()) {
     std::string filter = "all";
     for (Value factor : analysis.factors)
