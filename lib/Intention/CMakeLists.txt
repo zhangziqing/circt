@@ -10,7 +10,6 @@ add_circt_library(CIRCTIntentionCompiler
   Compiler.cpp
   Composition.cpp
   DPI.cpp
-  Storage/Entry.cpp
   Storage/IntentionMLIR.cpp
   Storage/StorageAnalysis.cpp
   Storage/StorageBridge.cpp
