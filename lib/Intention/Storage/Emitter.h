@@ -50,6 +50,9 @@ composeIntention(mlir::ModuleOp design, llvm::ArrayRef<IntentionIR> models,
 
 std::string emitIntentionBridge(const IntentionBridge &bridge,
                                 llvm::StringRef name);
+llvm::Expected<IntentionBridge> readIntentionBridge(intention::BridgeOp request);
+llvm::Expected<IntentionBridge> prepareIntentionBridge(IntentionBridge bridge);
+std::vector<IntentionPort> orderCyclePorts(std::vector<IntentionPort> ports);
 
 std::string intentionQueryCpp(const IntentionIR &storage,
                               const IntentionOperation &operation,
