@@ -2,6 +2,7 @@
 #ifndef CIRCT_EXPORTCPP_EMITTER_H
 #define CIRCT_EXPORTCPP_EMITTER_H
 
+#include "IntentionAnalysis.h"
 #include "IntentionIR.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/StringRef.h"
@@ -58,22 +59,6 @@ std::string intentionCppArguments(llvm::ArrayRef<IntentionPort> ports);
 std::string intentionCppAliases(llvm::ArrayRef<IntentionPort> ports,
                                 llvm::ArrayRef<IntentionPort> arguments);
 
-struct IntentionAnalysis;
-
-struct LayoutGroup {
-  llvm::SmallVector<unsigned> fields;
-  unsigned width;
-  int64_t cost;
-};
-
-/// Physical decisions computed once, before C++ emission.
-struct PhysicalLayout {
-  llvm::SmallVector<LayoutGroup> groups;
-  llvm::SmallVector<unsigned> groupOf, shifts;
-};
-
-PhysicalLayout planPhysicalLayout(const IntentionAnalysis &analysis);
-
 std::string intentionQueryCpp(const IntentionIR &storage,
                               const IntentionOperation &operation,
                               const IntentionBridge &bridge);
@@ -88,9 +73,9 @@ std::string intentionFunctionBindings(
 mlir::LogicalResult emitStorageColumnsFunction(mlir::ModuleOp module,
                                                const EntryLayout &entry,
                                                llvm::raw_ostream &os);
-mlir::LogicalResult emitIntention(const EntryLayout &entry,
-                                  llvm::StringRef name,
-                                  const PhysicalLayout &layout,
-                                  llvm::raw_ostream &os);
+mlir::LogicalResult emitStorageLayout(const EntryLayout &entry,
+                                      llvm::StringRef name,
+                                      const PhysicalLayout &layout,
+                                      llvm::raw_ostream &os);
 } // namespace circt::ExportCpp
 #endif

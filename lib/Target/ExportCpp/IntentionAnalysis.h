@@ -34,10 +34,21 @@ struct IntentionAnalysis {
   std::string name;
   llvm::SmallVector<FieldAccess> accesses;
 };
+struct LayoutGroup {
+  llvm::SmallVector<unsigned> fields;
+  unsigned width;
+  int64_t cost;
+};
+/// Physical decisions computed once, before C++ emission.
+struct PhysicalLayout {
+  llvm::SmallVector<LayoutGroup> groups;
+  llvm::SmallVector<unsigned> groupOf, shifts;
+};
 int64_t intentionCost(llvm::ArrayRef<unsigned> group,
                       const IntentionAnalysis &analysis);
 struct IntentionIR;
 mlir::FailureOr<IntentionAnalysis> analyzeIntention(mlir::ModuleOp module);
 mlir::FailureOr<IntentionAnalysis> analyzeIntention(const IntentionIR &storage);
+PhysicalLayout planPhysicalLayout(const IntentionAnalysis &analysis);
 } // namespace circt::ExportCpp
 #endif

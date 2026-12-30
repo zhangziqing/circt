@@ -49,8 +49,8 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
   auto analysis = analyzeIntention(module);
   if (failed(analysis))
     return failure();
-  return emitIntention(analysis->entry, analysis->name,
-                       planPhysicalLayout(*analysis), os);
+  return emitStorageLayout(analysis->entry, analysis->name,
+                           planPhysicalLayout(*analysis), os);
 }
 
 static Expected<std::map<std::string, std::string>>
@@ -78,8 +78,8 @@ compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile,
                                "Storage analysis failed");
     std::string layout;
     raw_string_ostream layoutOS(layout);
-    if (failed(emitIntention(analysis->entry, analysis->name,
-                             planPhysicalLayout(*analysis), layoutOS)))
+    if (failed(emitStorageLayout(analysis->entry, analysis->name,
+                                 planPhysicalLayout(*analysis), layoutOS)))
       return createStringError(inconvertibleErrorCode(),
                                "Storage layout emission failed");
     files["storage_layout_" + std::to_string(s.id) + ".hpp"] =

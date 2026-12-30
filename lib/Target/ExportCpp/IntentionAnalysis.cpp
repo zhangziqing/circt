@@ -305,3 +305,55 @@ ExportCpp::analyzeIntention(const IntentionIR &storage) {
   }
   return analysis;
 }
+
+PhysicalLayout
+ExportCpp::planPhysicalLayout(const IntentionAnalysis &analysis) {
+  using Group = llvm::SmallVector<unsigned>;
+  llvm::SmallVector<Group> groups;
+  for (unsigned i = 0; i < analysis.entry.fields.size(); ++i)
+    groups.push_back({i});
+  for (;;) {
+    int64_t gain = 0;
+    unsigned selected = 0;
+    for (unsigned i = 0; i + 1 < groups.size(); ++i) {
+      Group merged = groups[i];
+      merged.append(groups[i + 1]);
+      unsigned width = 0;
+      bool eligible = true;
+      for (unsigned f : merged) {
+        const auto &field = analysis.entry.fields[f];
+        width += field.width;
+        const auto &access = analysis.accesses[f];
+        eligible &= field.width != 1 && !access.uncertain &&
+                    (!access.reads.empty() || !access.writes.empty());
+      }
+      if (!eligible || width > 128)
+        continue;
+      auto improvement = intentionCost(groups[i], analysis) +
+                         intentionCost(groups[i + 1], analysis) -
+                         intentionCost(merged, analysis);
+      if (improvement > gain) {
+        gain = improvement;
+        selected = i;
+      }
+    }
+    if (!gain)
+      break;
+    groups[selected].append(groups[selected + 1]);
+    groups.erase(groups.begin() + selected + 1);
+  }
+  PhysicalLayout plan;
+  plan.groupOf.resize(analysis.entry.fields.size());
+  plan.shifts.resize(analysis.entry.fields.size());
+  for (auto group : llvm::enumerate(groups)) {
+    unsigned width = 0;
+    for (unsigned field : group.value()) {
+      plan.groupOf[field] = group.index();
+      plan.shifts[field] = width;
+      width += analysis.entry.fields[field].width;
+    }
+    plan.groups.push_back(
+        {group.value(), width, intentionCost(group.value(), analysis)});
+  }
+  return plan;
+}
