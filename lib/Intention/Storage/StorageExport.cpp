@@ -56,7 +56,7 @@ static Expected<std::map<std::string, std::string>>
 compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile,
                    ModuleOp design, bool batchReads) {
   std::map<std::string, std::string> files;
-  std::map<uint64_t, const IntentionFunction *> functions;
+  std::map<uint64_t, const CapturedFunction *> functions;
   std::set<uint64_t> predicates;
   std::vector<std::vector<IntentionBridge>> interfaces;
   for (auto &s : models) {
@@ -173,36 +173,6 @@ Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
   return files;
 }
 
-LogicalResult
-circt::intention::writeIntentionArtifacts(ModuleOp module, StringRef directory,
-                                          const IntentionArtifacts &files) {
-  return ExportCpp::writeCppStorage(module, directory, files);
-}
-
-LogicalResult
-circt::ExportCpp::writeCppStorage(ModuleOp module, StringRef directory,
-                                  const IntentionArtifacts &files) {
-  // Finish all compilation before publishing any of the requested artifacts.
-  for (auto &[name, source] : files) {
-    SmallString<256> path(directory);
-    sys::path::append(path, name);
-    if (auto error = sys::fs::create_directories(sys::path::parent_path(path)))
-      return module.emitError("cannot create artifact directory: ")
-             << error.message();
-    std::error_code error;
-    ToolOutputFile output(path, error, sys::fs::OF_Text);
-    if (error)
-      return module.emitError("cannot write artifact: ")
-             << path << ": " << error.message();
-    output.os() << source;
-    output.os().flush();
-    if (output.os().has_error())
-      return module.emitError("failed writing artifact: ") << path;
-    output.keep();
-  }
-  return success();
-}
-
 LogicalResult circt::ExportCpp::exportCppStorage(ModuleOp module,
                                                  StringRef directory,
                                                  StringRef sourceDirectory,
@@ -213,39 +183,11 @@ LogicalResult circt::ExportCpp::exportCppStorage(ModuleOp module,
   auto files = compileCppStorage(module, sourceDirectory, compile, import);
   if (!files)
     return module.emitError(toString(files.takeError()));
-  return writeCppStorage(module, directory, *files);
+  return intention::writeIntentionArtifacts(module, directory, *files);
 }
 
-IntentionResultPacking::IntentionResultPacking(ArrayRef<unsigned> widths) {
-  unsigned next = 0;
-  for (unsigned width : widths) {
-    if (next % 64 && next % 64 + width > 64)
-      next += 64 - next % 64;
-    fields.push_back({width, next});
-    next += width;
-  }
-  words = (next + 63) / 64;
-}
 static std::string intentionSymbol(StringRef kind, uint64_t storage) {
   return ("intention_storage_" + kind + "_" + Twine(storage)).str();
-}
-
-static std::vector<IntentionPort>
-storageExpandedPorts(ArrayRef<IntentionPort> ports) {
-  std::vector<IntentionPort> result;
-  for (auto &port : ports) {
-    if (port.width <= 64) {
-      result.push_back(port);
-      result.back().source = port.name;
-      result.back().bits = port.width;
-      continue;
-    }
-    for (unsigned i = 0; i < (port.width + 63) / 64; ++i)
-      result.push_back({port.name + "_word_" + std::to_string(i),
-                        std::min(64u, port.width - i * 64), false, port.name,
-                        i * 64, std::min(64u, port.width - i * 64)});
-  }
-  return result;
 }
 
 // Pin binding order is frontend metadata; positional DPI order is
@@ -382,8 +324,8 @@ prepareIntentionBridge(IntentionBridge bridge) {
         {std::move(name), width == 1 ? 1u : 64u, output});
   };
   auto inputs = [&](ArrayRef<IntentionPort> ports) {
-    for (auto &port : storageExpandedPorts(ports)) {
-      add(port.name, port.width);
+    for (const auto &port : expandWidePorts(ports)) {
+      add(port.name, port.width, port.output);
       bridge.arguments.back().source = port.source;
       bridge.arguments.back().offset = port.offset;
       bridge.arguments.back().bits = port.bits;

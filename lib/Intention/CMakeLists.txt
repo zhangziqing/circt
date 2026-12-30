@@ -5,6 +5,8 @@ file(READ ${CIRCT_SOURCE_DIR}/include/circt/Intention/Runtime/Storage.h
 file(CONFIGURE OUTPUT StorageRuntime.inc CONTENT "R\"cpp(@STORAGE_RUNTIME@)cpp\"" @ONLY)
 
 add_circt_library(CIRCTIntentionCompiler
+  Artifacts.cpp
+  CapturedFunction.cpp
   Compiler.cpp
   DPI.cpp
   Storage/Compose.cpp

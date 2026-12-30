@@ -4,6 +4,7 @@
 
 #include "IntentionAnalysis.h"
 #include "IntentionIR.h"
+#include "IntentionInternals.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
@@ -16,22 +17,16 @@ namespace circt::hw {
 class HWModuleOp;
 }
 namespace circt::ExportCpp {
+using intention::CapturedFunction;
+using intention::expandWidePorts;
+using intention::formatCppDpiArguments;
+using intention::formatCppWideAliases;
+using intention::formatSvDpiArguments;
+using intention::formatSvDpiValues;
+using intention::IntentionPort;
+using intention::IntentionResultField;
+using intention::IntentionResultPacking;
 
-struct IntentionPort {
-  std::string name;
-  unsigned width;
-  bool output = false;
-  std::string source{};
-  unsigned offset = 0, bits = 0;
-};
-struct IntentionResultField {
-  unsigned width, offset;
-};
-struct IntentionResultPacking {
-  std::vector<IntentionResultField> fields;
-  unsigned words = 0;
-  explicit IntentionResultPacking(llvm::ArrayRef<unsigned> widths = {});
-};
 struct IntentionBridge {
   std::string kind, name, symbol;
   IntentionResultPacking packing;
@@ -55,9 +50,6 @@ composeIntention(mlir::ModuleOp design, llvm::ArrayRef<IntentionIR> models,
 
 std::string emitIntentionBridge(const IntentionBridge &bridge,
                                 llvm::StringRef name);
-std::string intentionCppArguments(llvm::ArrayRef<IntentionPort> ports);
-std::string intentionCppAliases(llvm::ArrayRef<IntentionPort> ports,
-                                llvm::ArrayRef<IntentionPort> arguments);
 
 std::string intentionQueryCpp(const IntentionIR &storage,
                               const IntentionOperation &operation,
@@ -68,7 +60,7 @@ intentionExecutionCpp(llvm::ArrayRef<IntentionIR> models,
 
 void emitIntentionRuntime(llvm::raw_ostream &os);
 std::string intentionFunctionBindings(
-    const std::map<uint64_t, const IntentionFunction *> &functions,
+    const std::map<uint64_t, const CapturedFunction *> &functions,
     const std::set<uint64_t> &predicates);
 mlir::LogicalResult emitStorageColumnsFunction(mlir::ModuleOp module,
                                                const EntryLayout &entry,
@@ -82,9 +74,6 @@ llvm::Expected<IntentionArtifacts>
 compileCppStorage(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
                   IntentionCompiler compile, IntentionImporter import,
                   mlir::ModuleOp design = {}, bool batchReads = false);
-mlir::LogicalResult writeCppStorage(mlir::ModuleOp module,
-                                    llvm::StringRef directory,
-                                    const IntentionArtifacts &files);
 mlir::LogicalResult exportCppStorage(mlir::ModuleOp module,
                                      llvm::StringRef directory,
                                      llvm::StringRef sourceDirectory,

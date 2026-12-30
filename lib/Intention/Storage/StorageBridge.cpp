@@ -10,8 +10,10 @@ using namespace circt::ExportCpp;
 
 std::vector<IntentionPort> IntentionBridge::getModulePorts() const {
   if (kind == "cycle") {
+    IntentionPort clock{"clock", 1};
+    clock.isClock = true;
     std::vector<IntentionPort> result{
-        {"clock", 1}, {"reset", 1}, {"epoch", 1, true}};
+        std::move(clock), {"reset", 1}, {"epoch", 1, true}};
     llvm::append_range(result, ArrayRef<IntentionPort>(ports).drop_front());
     return result;
   }
@@ -55,33 +57,9 @@ static std::string svModulePorts(const IntentionBridge &bridge) {
   return result;
 }
 
-static unsigned words(unsigned width) { return (width + 63) / 64; }
 static std::string join(ArrayRef<std::string> names,
                         StringRef separator = ", ") {
   return llvm::join(names, separator);
-}
-static std::string svArguments(ArrayRef<IntentionPort> ports) {
-  std::string result;
-  for (auto &port : ports) {
-    if (!result.empty())
-      result += ", ";
-    result += std::string(port.output ? "output " : "input ") +
-              (port.width == 1 ? "bit " : "longint unsigned ") + port.name;
-  }
-  return result;
-}
-static std::string svValues(ArrayRef<IntentionPort> arguments) {
-  std::string result;
-  for (auto &argument : arguments) {
-    if (argument.output || argument.source.empty())
-      continue;
-    auto value = argument.source;
-    if (argument.source != argument.name)
-      value += "[" + std::to_string(argument.offset + argument.bits - 1) + ":" +
-               std::to_string(argument.offset) + "]";
-    result += ", " + (argument.bits == 1 ? value : "64'(" + value + ")");
-  }
-  return result;
 }
 static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
   const bool batch = bridge.kind == "batch";
@@ -92,7 +70,7 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
     return "module " + name.str() + "(" + svModulePorts(bridge) +
            ");\n"
            "  import \"DPI-C\" function longint unsigned " +
-           symbol + "(" + svArguments(bridge.arguments) +
+           symbol + "(" + formatSvDpiArguments(bridge.arguments) +
            ");\n  always_comb "
            "begin\n    value = " +
            std::to_string(bridge.width) + "'(" + symbol +
@@ -108,7 +86,7 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
       call += ", index_" + std::to_string(i);
     }
     std::vector<std::string> names;
-    for (unsigned j = 0; j < words(width); ++j) {
+    for (unsigned j = 0; j < bitWords(width); ++j) {
       auto bits = "bits_" + std::to_string(i) +
                   (width > 64 && batch ? "_word_" + std::to_string(j)
                    : !batch            ? "_" + std::to_string(j)
@@ -123,14 +101,15 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
   }
   return "module " + name.str() + "(" + svModulePorts(bridge) +
          ");\n  import \"DPI-C\" function void " + symbol + "(" +
-         svArguments(bridge.arguments) + ");\n" + locals +
+         formatSvDpiArguments(bridge.arguments) + ");\n" + locals +
          "  always_comb begin\n    " + symbol + "(" + call + ");\n" + outputs +
          "  end\nendmodule\n";
 }
 static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
   const auto &packing = bridge.packing;
   const auto &symbol = bridge.symbol;
-  std::string locals, call = svValues(bridge.arguments), outputs, zeros;
+  std::string locals, call = formatSvDpiValues(bridge.arguments), outputs,
+                      zeros;
   for (unsigned i = 0; i < packing.words; ++i) {
     auto n = std::to_string(i);
     locals += "  longint unsigned bits_" + n + ";\n";
@@ -143,8 +122,8 @@ static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
   return "module " + name.str() + "(" + svModulePorts(bridge) +
          ");\n"
          "  import \"DPI-C\" function void " +
-         symbol + "(" + svArguments(bridge.arguments) + ");\n" + locals +
-         "  always_comb begin\n" + zeros +
+         symbol + "(" + formatSvDpiArguments(bridge.arguments) + ");\n" +
+         locals + "  always_comb begin\n" + zeros +
          "    overflow = 0;\n    if (active) begin\n      " + symbol +
          "(epoch" + call + ", overflow);\n    end\n" + outputs +
          "  end\nendmodule\n";
@@ -155,11 +134,11 @@ static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
   return "module " + name.str() + "(" + svModulePorts(bridge) +
          ");\n"
          "  import \"DPI-C\" function void " +
-         symbol + "(" + svArguments(bridge.arguments) +
+         symbol + "(" + formatSvDpiArguments(bridge.arguments) +
          ");\n"
          "  initial epoch = 0;\n  always @(posedge clock) begin\n    if (" +
          active + ") begin\n    " + symbol + "(epoch" +
-         svValues(bridge.arguments) +
+         formatSvDpiValues(bridge.arguments) +
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
 std::string circt::ExportCpp::emitIntentionBridge(const IntentionBridge &bridge,

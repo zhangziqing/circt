@@ -663,13 +663,3 @@ LogicalResult ExportCpp::emitCallbackFunction(ModuleOp module, raw_ostream &os,
     return failure();
   return emitCallbackFunction(*function, os, arg0Hook);
 }
-
-LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os,
-                                   const CallbackArg0Hook *arg0Hook) {
-  return emitCallbackFunction(module, os, arg0Hook);
-}
-
-LogicalResult ExportCpp::exportCpp(hw::HWModuleOp module, raw_ostream &os,
-                                   const CallbackArg0Hook *arg0Hook) {
-  return emitCallbackFunction(module, os, arg0Hook);
-}

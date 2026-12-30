@@ -34,52 +34,9 @@ static std::string fieldPath(ArrayAttr path) {
   return result;
 }
 static uint64_t identity(Value value) {
-  auto *owner = value.getDefiningOp();
-  if (isa<intention::SignalOp, intention::ConstantOp>(owner))
-    return owner->getAttrOfType<IntegerAttr>("id").getInt();
-  auto result = cast<OpResult>(value);
-  return owner->getAttrOfType<DenseI64ArrayAttr>(
-      "result_ids")[result.getResultNumber()];
-}
-LogicalResult ExportCpp::resolveIntentionBodies(ModuleOp module,
-                                                StringRef directory,
-                                                IntentionImporter import) {
-  auto result = module.walk([&](intention::FunctionOp function) {
-    auto source = function.getSourceFile();
-    if (!source)
-      return WalkResult::advance();
-    if (!function.getBody().front().empty()) {
-      function.emitOpError("cannot specify source_file beside a FIRRTL body");
-      return WalkResult::interrupt();
-    }
-    llvm::SmallString<256> path(*source);
-    if (!llvm::sys::path::is_absolute(path)) {
-      path = directory;
-      llvm::sys::path::append(path, *source);
-    }
-    auto file = llvm::MemoryBuffer::getFile(path);
-    if (!file) {
-      function.emitOpError("cannot read callback source ")
-          << path << ": " << file.getError().message();
-      return WalkResult::interrupt();
-    }
-    auto imported = import((*file)->getBuffer());
-    if (!imported)
-      return WalkResult::interrupt();
-    auto circuits = imported->getOps<firrtl::CircuitOp>();
-    if (!llvm::hasSingleElement(circuits) ||
-        imported->getBody()->getOperations().size() != 1) {
-      function.emitOpError(
-          "callback source must contain exactly one FIRRTL circuit");
-      return WalkResult::interrupt();
-    }
-    (*circuits.begin())
-        ->moveBefore(&function.getBody().front(),
-                     function.getBody().front().end());
-    function->removeAttr("source_file");
-    return WalkResult::advance();
-  });
-  return result.wasInterrupted() ? failure() : verify(module);
+  auto id = intention::getValueId(value);
+  assert(id && "verified Intention value identity");
+  return *id;
 }
 
 Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
@@ -112,21 +69,10 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
       }
     for (auto function :
          storage.getBody().front().getOps<intention::FunctionOp>()) {
-      if (function.getBody().front().empty()) {
-        function.emitOpError("unresolved callback source_file");
-        return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                       "unresolved Storage callback");
-      }
-      IntentionFunction callback;
-      callback.id = function.getId();
-      callback.module = function.getModuleName().str();
-      callback.ir = ModuleOp::create(function.getLoc());
-      callback.ir->getBody()->push_back(
-          function.getBody().front().front().clone());
-      for (auto input : function.getInputs())
-        callback.inputs.push_back(layout(cast<TypeAttr>(input).getValue()));
-      callback.output = layout(function.getOutput());
-      model.functions.push_back(std::move(callback));
+      auto callback = readCapturedFunction(function);
+      if (!callback)
+        return callback.takeError();
+      model.functions.push_back(std::move(*callback));
     }
     for (auto &op : storage.getBody().front()) {
       if (isa<intention::FunctionOp>(op))
@@ -193,22 +139,11 @@ Expected<std::vector<IntentionIR>> ExportCpp::readIntentionIR(ModuleOp module) {
     }
     models.push_back(std::move(model));
   }
-  std::map<uint64_t, const IntentionFunction *> functions;
+  std::map<uint64_t, const CapturedFunction *> functions;
   for (auto &model : models)
     for (auto &callback : model.functions) {
       auto [found, inserted] = functions.emplace(callback.id, &callback);
-      bool compatible =
-          inserted || (found->second->module == callback.module &&
-                       found->second->output.type == callback.output.type &&
-                       found->second->inputs.size() == callback.inputs.size());
-      if (!inserted && compatible)
-        for (auto [previous, current] :
-             llvm::zip(found->second->inputs, callback.inputs))
-          compatible &= previous.type == current.type;
-      if (!inserted &&
-          (!compatible || !OperationEquivalence::isEquivalentTo(
-                              *found->second->ir, *callback.ir,
-                              OperationEquivalence::IgnoreLocations))) {
+      if (!inserted && !isEquivalentCapturedFunction(*found->second, callback)) {
         model.operation.emitOpError("conflicting global Storage function");
         return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                        "conflicting Storage callback");

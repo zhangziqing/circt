@@ -3,6 +3,7 @@
 #define CIRCT_EXPORTCPP_INTENTION_IR_H
 
 #include "Entry.h"
+#include "IntentionInternals.h"
 #include "circt/Dialect/Intention/IntentionOps.h"
 #include "circt/Intention/Compiler.h"
 #include "circt/Target/ExportCpp.h"
@@ -13,17 +14,14 @@
 #include <vector>
 
 namespace circt::ExportCpp {
+using intention::CapturedFunction;
 using intention::IntentionArtifacts;
 using intention::IntentionCompileKind;
 using intention::IntentionCompiler;
 using intention::IntentionImporter;
-struct IntentionFunction {
-  uint64_t id = 0;
-  std::string module;
-  mlir::OwningOpRef<mlir::ModuleOp> ir;
-  std::vector<EntryLayout> inputs;
-  EntryLayout output;
-};
+using intention::isEquivalentCapturedFunction;
+using intention::readCapturedFunction;
+using intention::resolveIntentionBodies;
 struct IntentionOperation {
   uint64_t id = 0, function = 0, guard = 0, index = 0, value = 0;
   std::string kind, query, path;
@@ -47,16 +45,13 @@ struct IntentionIR {
   bool initialized = false;
   EntryLayout entry;
   std::map<uint64_t, EntryLayout> values;
-  std::vector<IntentionFunction> functions;
+  std::vector<CapturedFunction> functions;
   std::vector<IntentionOperation> operations;
   std::vector<IntentionReset> resets;
 };
 
 /// Derived emitter view; the dialect remains the authoritative contract.
 llvm::Expected<std::vector<IntentionIR>> readIntentionIR(mlir::ModuleOp module);
-mlir::LogicalResult resolveIntentionBodies(mlir::ModuleOp module,
-                                           llvm::StringRef directory,
-                                           IntentionImporter import);
 EntryField intentionMember(const EntryLayout &shape, llvm::StringRef path);
 } // namespace circt::ExportCpp
 #endif

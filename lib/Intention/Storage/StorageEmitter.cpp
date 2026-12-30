@@ -468,11 +468,11 @@ static void emitReadFunctions(raw_ostream &os, const IntentionIR &s,
         reads, [&](auto *op) { return op->id == uint64_t(bridge.op); });
     if (bridge.width <= 64)
       os << "extern \"C\" unsigned long long " << bridge.symbol << "("
-         << intentionCppArguments(bridge.arguments) << ") { return "
+         << formatCppDpiArguments(bridge.arguments) << ") { return "
          << access(*op, "index") << "; }\n";
     else {
       os << "extern \"C\" void " << bridge.symbol << "("
-         << intentionCppArguments(bridge.arguments)
+         << formatCppDpiArguments(bridge.arguments)
          << ") {\n  const auto value = " << access(*op, "index") << ";\n";
       for (unsigned i = 0; i < bitWords(bridge.width); ++i)
         os << "  *word_" << i << " = value.word(" << i << ");\n";
@@ -482,7 +482,7 @@ static void emitReadFunctions(raw_ostream &os, const IntentionIR &s,
   const auto &batch =
       *llvm::find_if(interfaces, [](auto &b) { return b.kind == "batch"; });
   os << "extern \"C\" void " << batch.symbol << "("
-     << intentionCppArguments(batch.arguments) << ") {\n";
+     << formatCppDpiArguments(batch.arguments) << ") {\n";
   for (auto item : llvm::enumerate(reads)) {
     auto i = item.index();
     auto width = batch.results[i];
@@ -502,8 +502,8 @@ static void emitCycleFunction(raw_ostream &os, const IntentionIR &s,
                               const IntentionBridge &bridge) {
   const auto &ports = bridge.ports;
   os << "extern \"C\" void " << bridge.symbol << "("
-     << intentionCppArguments(bridge.arguments) << ") {\n"
-     << intentionCppAliases(ports, bridge.arguments)
+     << formatCppDpiArguments(bridge.arguments) << ") {\n"
+     << formatCppWideAliases(ports, bridge.arguments)
      << "  auto &next = storage_" << s.id << "[epoch == 0];\n"
      << "  const auto &current = storage_" << s.id
      << "[epoch != 0];\n  next = current;\n";
@@ -601,8 +601,8 @@ std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
   std::string result;
   raw_string_ostream os(result);
   os << "extern \"C\" void " << bridge.symbol << "("
-     << intentionCppArguments(bridge.arguments) << ") {\n"
-     << intentionCppAliases(parameters, bridge.arguments)
+     << formatCppDpiArguments(bridge.arguments) << ") {\n"
+     << formatCppWideAliases(parameters, bridge.arguments)
      << "  *overflow = 0;\n  unsigned long long *outputs[]{";
   for (unsigned i = 0; i < packing.words; ++i)
     os << (i ? ", " : "") << "word_" << i;
@@ -672,7 +672,7 @@ void circt::ExportCpp::emitIntentionRuntime(llvm::raw_ostream &os) {
 }
 
 std::string circt::ExportCpp::intentionFunctionBindings(
-    const std::map<uint64_t, const IntentionFunction *> &functions,
+    const std::map<uint64_t, const CapturedFunction *> &functions,
     const std::set<uint64_t> &predicates) {
   std::string header =
       "// Generated Storage callables. Do not edit.\n#pragma once\n";
