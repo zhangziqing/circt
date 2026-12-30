@@ -459,12 +459,13 @@ static void emitReadFunctions(raw_ostream &os, const StorageModel &s,
   };
   std::set<std::string> emitted;
   for (const auto &bridge : interfaces) {
-    if (bridge.kind != "read" && bridge.kind != "read_field")
+    if (bridge.kind != StorageBridgeKind::Read &&
+        bridge.kind != StorageBridgeKind::ReadField)
       continue;
     if (!emitted.insert(bridge.symbol).second)
       continue;
     auto op = *llvm::find_if(
-        reads, [&](auto *op) { return op->id == uint64_t(bridge.op); });
+        reads, [&](auto *op) { return op->id == bridge.op; });
     if (bridge.width <= 64)
       os << "extern \"C\" unsigned long long " << bridge.symbol << "("
          << formatCppDpiArguments(bridge.arguments) << ") { return "
@@ -478,8 +479,8 @@ static void emitReadFunctions(raw_ostream &os, const StorageModel &s,
       os << "}\n";
     }
   }
-  const auto &batch =
-      *llvm::find_if(interfaces, [](auto &b) { return b.kind == "batch"; });
+  const auto &batch = *llvm::find_if(
+      interfaces, [](auto &b) { return b.kind == StorageBridgeKind::Batch; });
   os << "extern \"C\" void " << batch.symbol << "("
      << formatCppDpiArguments(batch.arguments) << ") {\n";
   for (auto item : llvm::enumerate(reads)) {
@@ -656,10 +657,10 @@ std::string circt::intention::emitStorageExecutionCpp(
       if (op.kind == StorageOpKind::Foreach ||
           op.kind == StorageOpKind::ForeachField ||
           op.kind == StorageOpKind::CamQuery)
-        os << emitStorageQueryCpp(s, op, *llvm::find_if(bridges, [&](auto &b) {
-                                  return b.kind == "query" &&
-                                         b.op == int64_t(op.id);
-                                }));
+        os << emitStorageQueryCpp(
+            s, op, *llvm::find_if(bridges, [&](auto &b) {
+              return b.kind == StorageBridgeKind::Query && b.op == op.id;
+            }));
     emitCycleFunction(os, s, bridges.back());
   }
   return result;

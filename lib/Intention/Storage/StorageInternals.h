@@ -155,15 +155,18 @@ mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
 mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageModel &storage);
 PhysicalLayout planStoragePhysicalLayout(const StorageAnalysis &analysis);
 
+enum class StorageBridgeKind { Read, ReadField, Batch, Query, Cycle };
+
 /// Logical and DPI-C ABI description for a Storage SystemVerilog bridge.
 struct StorageBridge {
-  std::string kind, name, symbol;
+  StorageBridgeKind kind = StorageBridgeKind::Read;
+  std::string name, symbol;
   IntentionResultPacking packing;
   std::vector<IntentionPort> arguments;
-  int64_t storage = 0, op = 0, function = 0;
-  int64_t width = 0, count = 0;
+  uint64_t storage = 0, op = 0, function = 0;
+  unsigned width = 0, count = 0;
   bool overflow = false;
-  std::vector<int64_t> parameters, results;
+  std::vector<unsigned> parameters, results;
   std::vector<IntentionPort> ports;
   std::vector<std::string> guards;
 
@@ -174,7 +177,6 @@ struct StorageBridge {
 
 std::string emitStorageBridgeSV(const StorageBridge &bridge,
                                 llvm::StringRef name);
-llvm::Expected<StorageBridge> readStorageBridge(BridgeOp request);
 llvm::Expected<std::vector<StorageBridge>>
 prepareStorageInterfaces(const StorageModel &storage);
 mlir::LogicalResult

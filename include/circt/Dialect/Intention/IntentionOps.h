@@ -16,7 +16,6 @@
 #include <optional>
 
 namespace circt::firrtl {
-class CircuitOp;
 class FModuleOp;
 } // namespace circt::firrtl
 
@@ -48,15 +47,8 @@ mlir::Type getSignalType(mlir::DictionaryAttr signal);
 /// Return the owner instance path prefix (before '>') of a signal binding.
 llvm::StringRef getSignalOwnerPath(mlir::DictionaryAttr signal);
 
-/// Return true if \p name is a valid callback module identifier.
-bool isValidCallbackIdentifier(llvm::StringRef name);
-
 /// Resolve a static FIRRTL bundle/vector field path. Null means invalid.
 mlir::Type getFieldType(mlir::Type type, mlir::ArrayAttr path);
-
-/// Return the single FIRRTL circuit nested inside \p function, or null if
-/// external or malformed.
-firrtl::CircuitOp getCallbackCircuit(FunctionOp function);
 
 /// Return the single FIRRTL module nested inside \p function, or null if
 /// external or malformed.
@@ -65,9 +57,6 @@ firrtl::FModuleOp getCallbackModule(FunctionOp function);
 /// Return the captured numeric value identity for \p value (from SignalOp,
 /// ConstantOp, or an op's result_ids attribute), or nullopt if unavailable.
 std::optional<int64_t> getValueId(mlir::Value value);
-
-/// Return an explicit instance_path attribute on \p op, if present.
-std::optional<llvm::StringRef> getInstancePath(mlir::Operation *op);
 
 } // namespace circt::intention
 

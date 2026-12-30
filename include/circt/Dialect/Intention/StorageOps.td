@@ -66,9 +66,4 @@ def CamQueryOp : StorageOperation<"cam_query",
          DenseI64ArrayAttr:$result_ids, ArrayAttr:$result_signals),
     (outs Variadic<AnyType>:$values)>;
 
-def BridgeOp : IntentionOp<"bridge"> {
-  let summary = "An existing logical Storage SV bridge request";
-  let arguments = (ins StrAttr:$kind, I64Attr:$storage);
-}
-
 #endif // CIRCT_DIALECT_INTENTION_STORAGEOPS_TD

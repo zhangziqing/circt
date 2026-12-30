@@ -31,17 +31,8 @@ bool circt::intention::isStorageWriteOp(Operation *op) {
   return isa<WriteOp, WriteFieldOp>(op);
 }
 
-bool circt::intention::isStorageFieldOp(Operation *op) {
+static bool isStorageFieldOp(Operation *op) {
   return isa<ReadFieldOp, WriteFieldOp, UpdateFieldOp, ForeachFieldOp>(op);
-}
-
-bool circt::intention::isStorageCallbackOp(Operation *op) {
-  return isa<UpdateOp, UpdateFieldOp, ForeachOp, ForeachFieldOp, CamWriteOp,
-             CamQueryOp>(op);
-}
-
-bool circt::intention::isStorageQueryOp(Operation *op) {
-  return isa<ForeachOp, ForeachFieldOp, CamQueryOp>(op);
 }
 
 StringRef circt::intention::getStorageOwnerPath(StorageOp storage) {
@@ -205,10 +196,10 @@ LogicalResult StorageOp::verifyRegions() {
       auto path = field ? field.getAs<ArrayAttr>("path") : ArrayAttr();
       auto bits = field ? field.getAs<IntegerAttr>("value") : IntegerAttr();
       auto type = path ? getFieldType(getEntry(), path) : Type();
-      auto width = type ? getLogicalBitWidth(type) : std::nullopt;
-      if (!type || !isa<firrtl::IntType>(type) || !width ||
+      if (!type || !isa<firrtl::IntType>(type) ||
           !paths.insert(canonicalizeFieldPath(path)).second || !bits ||
-          bits.getValue().getActiveBits() > uint64_t(*width))
+          bits.getValue().getActiveBits() >
+              uint64_t(*getLogicalBitWidth(type)))
         return emitOpError("invalid Storage reset field or value");
     }
   }
@@ -222,9 +213,8 @@ LogicalResult StorageOp::verifyRegions() {
         return function.emitOpError(
             "Storage callback requires an entry or field input");
       if (auto module = getCallbackModule(function)) {
-        auto first = dyn_cast<TypeAttr>(function.getInputs()[0]);
-        if (module.getNumPorts() > 0 && first &&
-            module.getPortType(0) != first.getValue())
+        if (module.getPortType(0) !=
+            cast<TypeAttr>(function.getInputs()[0]).getValue())
           return function.emitOpError(
               "invalid captured Storage callback entry input");
       }
@@ -242,13 +232,12 @@ LogicalResult StorageOp::verifyRegions() {
       return op.emitOpError(
           "unsupported operation in captured Storage contract");
     auto order = op.getAttrOfType<IntegerAttr>("ordinal");
-    if (!order || order.getInt() != ordinal++ ||
-        !operations.insert(id.getInt()).second)
+    if (order.getInt() != ordinal++ || !operations.insert(id.getInt()).second)
       return op.emitOpError("invalid Storage operation order");
-    auto ids = op.getAttrOfType<DenseI64ArrayAttr>("result_ids");
-    auto signals = op.getAttrOfType<ArrayAttr>("result_signals");
     if (op.getNumResults()) {
-      if (!ids || !signals || ids.size() != op.getNumResults() ||
+      auto ids = op.getAttrOfType<DenseI64ArrayAttr>("result_ids");
+      auto signals = op.getAttrOfType<ArrayAttr>("result_signals");
+      if (ids.size() != op.getNumResults() ||
           signals.size() != size_t(ids.size()))
         return op.emitOpError("invalid Storage result bindings");
       for (auto [result, resultId, signal] :

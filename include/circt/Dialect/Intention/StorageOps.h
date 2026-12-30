@@ -24,17 +24,6 @@ bool isStorageReadOp(mlir::Operation *op);
 /// WriteFieldOp).
 bool isStorageWriteOp(mlir::Operation *op);
 
-/// Return true if \p op targets a specific field path (ReadFieldOp,
-/// WriteFieldOp, UpdateFieldOp, or ForeachFieldOp).
-bool isStorageFieldOp(mlir::Operation *op);
-
-/// Return true if \p op invokes a captured callback inside a StorageOp.
-bool isStorageCallbackOp(mlir::Operation *op);
-
-/// Return true if \p op is a combinational Storage query (ForeachOp,
-/// ForeachFieldOp, or CamQueryOp).
-bool isStorageQueryOp(mlir::Operation *op);
-
 /// Return the hardware owner instance path for \p storage, preferring its
 /// explicit instance_path attribute and falling back to its clock binding.
 llvm::StringRef getStorageOwnerPath(StorageOp storage);

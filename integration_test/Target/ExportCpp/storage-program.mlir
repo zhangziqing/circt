@@ -37,11 +37,6 @@ subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                 "-I" + str(directory), str(directory / "check.cpp"),
                 "-o", str(directory / "check")], check=True)
 subprocess.run([str(directory / "check")], check=True)
-abi = compile_model('"intention.bridge"() {kind = "query", storage = 0 : i64, op = 2 : i64,'
-                    ' function = 0 : i64, parameters = array<i64: 129>,'
-                    ' results = array<i64: 129, 129, 129, 129>} : () -> ()')
-assert "field_offsets = array<i64: 0, 192, 384, 576>" in abi["bridge.mlir"]
-assert "words = 12 : i64" in abi["bridge.mlir"]
 //--- function.fir
 FIRRTL version 3.3.0
 circuit Transform :

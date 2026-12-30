@@ -13,11 +13,9 @@
 #include "mlir/IR/Verifier.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 #include <limits>
 #include <map>
-#include <tuple>
 
 using namespace circt;
 using namespace circt::ExportCpp;
@@ -26,7 +24,7 @@ using namespace circt::intention;
 using namespace mlir;
 
 std::vector<IntentionPort> StorageBridge::getModulePorts() const {
-  if (kind == "cycle") {
+  if (kind == StorageBridgeKind::Cycle) {
     IntentionPort clock{"clock", 1};
     clock.isClock = true;
     std::vector<IntentionPort> result{
@@ -35,7 +33,7 @@ std::vector<IntentionPort> StorageBridge::getModulePorts() const {
     return result;
   }
   std::vector<IntentionPort> result{{"epoch", 1}};
-  if (kind == "query") {
+  if (kind == StorageBridgeKind::Query) {
     result.push_back({"active", 1});
     llvm::append_range(result, ports);
     for (unsigned i = 0; i < packing.words; ++i)
@@ -44,12 +42,12 @@ std::vector<IntentionPort> StorageBridge::getModulePorts() const {
       result.push_back({"overflow", 1, true});
     return result;
   }
-  bool batch = kind == "batch";
+  bool batch = kind == StorageBridgeKind::Batch;
   for (unsigned i = 0, end = batch ? count : 1; i < end; ++i) {
     auto suffix = batch ? "_" + std::to_string(i) : "";
-    auto bits = batch && !results.empty() ? results[i] : width;
+    auto bits = batch ? results[i] : width;
     result.push_back({"index" + suffix, 64});
-    result.push_back({"value" + suffix, unsigned(bits), true});
+    result.push_back({"value" + suffix, bits, true});
   }
   return result;
 }
@@ -66,8 +64,8 @@ static std::string svModulePorts(const StorageBridge &bridge) {
     else if (port.output)
       result += "logic ";
     if (!bit && (port.output || port.width > 1 ||
-                 (bridge.kind == "query" && port.name != "epoch" &&
-                  port.name != "active")))
+                 (bridge.kind == StorageBridgeKind::Query &&
+                  port.name != "epoch" && port.name != "active")))
       result += "[" + std::to_string(port.width - 1) + ":0] ";
     result += port.name;
   }
@@ -79,7 +77,7 @@ static std::string join(ArrayRef<std::string> names,
   return llvm::join(names, separator);
 }
 static std::string readBridge(const StorageBridge &bridge, StringRef name) {
-  const bool batch = bridge.kind == "batch";
+  const bool batch = bridge.kind == StorageBridgeKind::Batch;
   const unsigned count = batch ? bridge.count : 1;
   const auto &symbol = bridge.symbol;
   std::string locals, call = "epoch", outputs;
@@ -96,8 +94,7 @@ static std::string readBridge(const StorageBridge &bridge, StringRef name) {
     call = "index, epoch";
   }
   for (unsigned i = 0; i < count; ++i) {
-    auto width =
-        batch && !bridge.results.empty() ? bridge.results[i] : bridge.width;
+    auto width = batch ? bridge.results[i] : bridge.width;
     auto value = batch ? "value_" + std::to_string(i) : "value";
     if (batch) {
       call += ", index_" + std::to_string(i);
@@ -160,91 +157,17 @@ static std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
 }
 std::string circt::intention::emitStorageBridgeSV(const StorageBridge &bridge,
                                                   StringRef name) {
-  if (bridge.kind == "read" || bridge.kind == "read_field" ||
-      bridge.kind == "batch")
+  if (bridge.kind == StorageBridgeKind::Read ||
+      bridge.kind == StorageBridgeKind::ReadField ||
+      bridge.kind == StorageBridgeKind::Batch)
     return readBridge(bridge, name);
-  if (bridge.kind == "query")
+  if (bridge.kind == StorageBridgeKind::Query)
     return queryBridge(bridge, name);
   return cycleBridge(bridge, name);
 }
 
 static std::string storageSymbol(StringRef kind, uint64_t storage) {
   return ("intention_storage_" + kind + "_" + llvm::Twine(storage)).str();
-}
-
-// Pin binding order is frontend metadata; positional DPI order is
-// backend-owned.
-static std::vector<IntentionPort>
-orderCyclePorts(std::vector<IntentionPort> ports) {
-  const auto number = [](StringRef text) {
-    uint64_t value = 0;
-    return text.getAsInteger(10, value) ? std::numeric_limits<uint64_t>::max()
-                                        : value;
-  };
-  const auto key = [&](const IntentionPort &port) {
-    using Key = std::tuple<unsigned, uint64_t, unsigned, uint64_t, std::string>;
-    StringRef name(port.name);
-    if (name == "reset")
-      return Key{0, 0, 0, 0, {}};
-    bool function = name.consume_front("function_");
-    unsigned kind = 0;
-    if (name.consume_front("guard_"))
-      kind = 0;
-    else if (name.consume_front(function ? "parameter_" : "index_"))
-      kind = 1;
-    else if (name.consume_front("value_"))
-      kind = 2;
-    else
-      return Key{3, 0, 0, 0, port.name};
-    auto pieces = name.split('_');
-    return Key{function ? 2 : 1, number(pieces.first), kind,
-               pieces.second.empty() ? 0 : number(pieces.second), port.name};
-  };
-  llvm::sort(ports, [&](auto &a, auto &b) { return key(a) < key(b); });
-  return ports;
-}
-
-static llvm::Error validateStorageBridgeRequest(StorageBridge &bridge) {
-  auto positive = [](int64_t width) {
-    return width > 0 && width <= std::numeric_limits<int>::max();
-  };
-  if (bridge.storage < 0 || bridge.op < 0 || bridge.function < 0)
-    return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                   "invalid Storage bridge identity");
-  if (!llvm::all_of(bridge.parameters, positive) ||
-      !llvm::all_of(bridge.results, positive))
-    return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                   "invalid Storage bridge width");
-  llvm::StringSet<> portNames;
-  for (const auto &port : bridge.ports)
-    if (!portNames.insert(port.name).second)
-      return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                     "duplicate Storage bridge port");
-  for (const auto &guard : bridge.guards)
-    if (!llvm::any_of(bridge.ports,
-                      [&](auto &p) { return p.name == guard && p.width == 1; }))
-      return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                     "invalid Storage cycle guard");
-  if (bridge.kind == "cycle")
-    bridge.ports = orderCyclePorts(std::move(bridge.ports));
-  if (bridge.kind == "read" || bridge.kind == "read_field" ||
-      bridge.kind == "batch") {
-    if ((bridge.results.empty() && !positive(bridge.width)) ||
-        (bridge.kind != "batch" && !positive(bridge.width)) ||
-        (bridge.kind == "batch" &&
-         (!positive(bridge.count) ||
-          (!bridge.results.empty() &&
-           bridge.results.size() != unsigned(bridge.count)))))
-      return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                     "invalid Storage read bridge");
-  } else if (bridge.kind == "query" && !bridge.results.empty()) {
-    return llvm::Error::success();
-  } else if (bridge.kind != "cycle" || bridge.ports.empty() ||
-             bridge.ports.front().name != "reset" ||
-             bridge.ports.front().width != 1)
-    return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                   "invalid Storage bridge kind or ports");
-  return llvm::Error::success();
 }
 
 static llvm::Expected<StorageBridge>
@@ -255,22 +178,25 @@ prepareStorageBridge(StorageBridge bridge) {
   if (total > unsigned(std::numeric_limits<int>::max()))
     return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                    "Storage result packing overflow");
-  std::string name;
-  if (bridge.kind == "read" || bridge.kind == "read_field" ||
-      bridge.kind == "batch") {
-    name = bridge.kind != "batch"
-               ? "StorageReadBridge_" + std::to_string(bridge.storage) + "_" +
-                     std::to_string(bridge.op)
-               : "StorageReadBatchBridge_" + std::to_string(bridge.storage);
-  } else if (bridge.kind == "query") {
-    name = "StorageFunctionQuery_" + std::to_string(bridge.storage) + "_" +
-           std::to_string(bridge.op) + "_fn_" + std::to_string(bridge.function);
-  } else {
-    name = "StorageCycleBridge_" + std::to_string(bridge.storage);
+  switch (bridge.kind) {
+  case StorageBridgeKind::Read:
+  case StorageBridgeKind::ReadField:
+    bridge.name = "StorageReadBridge_" + std::to_string(bridge.storage) + "_" +
+                  std::to_string(bridge.op);
+    break;
+  case StorageBridgeKind::Batch:
+    bridge.name = "StorageReadBatchBridge_" + std::to_string(bridge.storage);
+    break;
+  case StorageBridgeKind::Query:
+    bridge.name = "StorageFunctionQuery_" + std::to_string(bridge.storage) +
+                  "_" + std::to_string(bridge.op) + "_fn_" +
+                  std::to_string(bridge.function);
+    break;
+  case StorageBridgeKind::Cycle:
+    bridge.name = "StorageCycleBridge_" + std::to_string(bridge.storage);
+    break;
   }
-  bridge.name = name;
-  bridge.packing = IntentionResultPacking(
-      std::vector<unsigned>(bridge.results.begin(), bridge.results.end()));
+  bridge.packing = IntentionResultPacking(bridge.results);
   auto add = [&](std::string portName, unsigned width, bool output = false) {
     bridge.arguments.push_back(
         {std::move(portName), width == 1 ? 1u : 64u, output});
@@ -283,9 +209,12 @@ prepareStorageBridge(StorageBridge bridge) {
       bridge.arguments.back().bits = port.bits;
     }
   };
-  if (bridge.kind == "read" || bridge.kind == "read_field") {
-    bridge.symbol = storageSymbol(bridge.kind, bridge.storage);
-    if (bridge.kind == "read_field")
+  if (bridge.kind == StorageBridgeKind::Read ||
+      bridge.kind == StorageBridgeKind::ReadField) {
+    bridge.symbol = storageSymbol(
+        bridge.kind == StorageBridgeKind::Read ? "read" : "read_field",
+        bridge.storage);
+    if (bridge.kind == StorageBridgeKind::ReadField)
       bridge.symbol += "_" + std::to_string(bridge.op);
     add("index", 64);
     add("epoch", 1);
@@ -294,22 +223,21 @@ prepareStorageBridge(StorageBridge bridge) {
         add("word_" + std::to_string(i), 64, true);
   } else {
     add("epoch", 1);
-    if (bridge.kind == "batch") {
+    if (bridge.kind == StorageBridgeKind::Batch) {
       bridge.symbol = storageSymbol("read_batch", bridge.storage);
       for (unsigned i = 0; i < bridge.count; ++i) {
         add("index_" + std::to_string(i), 64);
-        auto width = bridge.results.empty() ? bridge.width : bridge.results[i];
-        for (unsigned j = 0; j < bitWords(width); ++j)
+        for (unsigned j = 0; j < bitWords(bridge.results[i]); ++j)
           add("value_" + std::to_string(i) + "_word_" + std::to_string(j), 64,
               true);
       }
-    } else if (bridge.kind == "query") {
+    } else if (bridge.kind == StorageBridgeKind::Query) {
       bridge.symbol = storageSymbol("query", bridge.storage) + "_" +
                       std::to_string(bridge.op);
       bridge.ports.clear();
       for (unsigned i = 0; i < bridge.parameters.size(); ++i)
         bridge.ports.push_back(
-            {"parameter_" + std::to_string(i), unsigned(bridge.parameters[i])});
+            {"parameter_" + std::to_string(i), bridge.parameters[i]});
       inputs(bridge.ports);
       for (unsigned i = 0; i < bridge.packing.words; ++i)
         add("word_" + std::to_string(i), 64, true);
@@ -322,112 +250,43 @@ prepareStorageBridge(StorageBridge bridge) {
   return bridge;
 }
 
-llvm::Expected<StorageBridge>
-circt::intention::readStorageBridge(BridgeOp request) {
-  StorageBridge bridge;
-  bridge.kind = request.getKind().str();
-  bridge.storage = request.getStorageAttr().getInt();
-  auto integer = [&](StringRef key, int64_t &value) {
-    if (auto attr = request->getAttr(key)) {
-      auto number = dyn_cast<IntegerAttr>(attr);
-      if (!number || !number.getValue().isSignedIntN(64))
-        return false;
-      value = number.getInt();
-    }
-    return true;
-  };
-  auto array = [&](StringRef key, std::vector<int64_t> &values) {
-    if (auto attr = request->getAttr(key)) {
-      auto numbers = dyn_cast<DenseI64ArrayAttr>(attr);
-      if (!numbers)
-        return false;
-      values.assign(numbers.asArrayRef().begin(), numbers.asArrayRef().end());
-    }
-    return true;
-  };
-  if (!integer("op", bridge.op) || !integer("function", bridge.function) ||
-      !integer("width", bridge.width) || !integer("count", bridge.count) ||
-      !array("parameters", bridge.parameters) ||
-      !array("results", bridge.results))
-    return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                   "invalid Storage bridge integer attributes");
-  if (auto attr = request->getAttr("overflow")) {
-    auto flag = dyn_cast<BoolAttr>(attr);
-    if (!flag)
-      return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                     "invalid Storage overflow flag");
-    bridge.overflow = flag.getValue();
-  }
-  if (auto attr = request->getAttr("ports")) {
-    auto ports = dyn_cast<ArrayAttr>(attr);
-    if (!ports)
-      return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                     "expected Storage bridge port array");
-    for (auto item : ports) {
-      auto port = dyn_cast<DictionaryAttr>(item);
-      auto name = port ? port.getAs<StringAttr>("name") : StringAttr();
-      auto width = port ? port.getAs<IntegerAttr>("width") : IntegerAttr();
-      if (!name || name.getValue().empty() || !width ||
-          !width.getValue().isSignedIntN(64) || width.getInt() <= 0 ||
-          width.getInt() > std::numeric_limits<int>::max() ||
-          !intention::isValidCallbackIdentifier(name.getValue()))
-        return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                       "invalid Storage port name or width");
-      bridge.ports.push_back({name.getValue().str(), unsigned(width.getInt())});
-    }
-  }
-  if (auto attr = request->getAttr("guards")) {
-    auto guards = dyn_cast<ArrayAttr>(attr);
-    if (!guards)
-      return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                     "expected Storage guard array");
-    for (auto item : guards) {
-      auto name = dyn_cast<StringAttr>(item);
-      if (!name)
-        return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                       "invalid Storage guard name");
-      bridge.guards.push_back(name.getValue().str());
-    }
-  }
-  if (auto error = validateStorageBridgeRequest(bridge))
-    return std::move(error);
-  return prepareStorageBridge(std::move(bridge));
-}
-
 static std::vector<IntentionPort>
 storageCyclePorts(const StorageModel &storage) {
   std::vector<IntentionPort> ports{{"reset", 1}};
   unsigned index = 0;
-  for (const auto &op : storage.operations)
+  SmallVector<const StorageOperation *> updates;
+  for (const auto &op : storage.operations) {
     if (op.kind == StorageOpKind::Write ||
         op.kind == StorageOpKind::WriteField) {
       auto suffix = std::to_string(index++);
       ports.push_back({"guard_" + suffix, 1});
       ports.push_back({"index_" + suffix, storage.valueWidths.at(op.index)});
       ports.push_back({"value_" + suffix, storage.valueWidths.at(op.value)});
-    }
-  for (const auto &op : storage.operations) {
-    auto suffix = std::to_string(op.id);
-    if (op.kind == StorageOpKind::Update ||
-        op.kind == StorageOpKind::UpdateField ||
-        op.kind == StorageOpKind::CamWrite) {
-      ports.push_back({"function_guard_" + suffix, 1});
-      for (unsigned i = 0; i < op.parameters.size(); ++i)
-        ports.push_back(
-            {"function_parameter_" + suffix + "_" + std::to_string(i),
-             storage.valueWidths.at(op.parameters[i])});
-      if (op.kind == StorageOpKind::CamWrite)
-        ports.push_back(
-            {"function_value_" + suffix, storage.valueWidths.at(op.value)});
+    } else if (op.kind == StorageOpKind::Update ||
+               op.kind == StorageOpKind::UpdateField ||
+               op.kind == StorageOpKind::CamWrite) {
+      updates.push_back(&op);
     }
   }
-  return orderCyclePorts(std::move(ports));
+  llvm::sort(updates, [](auto *a, auto *b) { return a->id < b->id; });
+  for (const auto *op : updates) {
+    auto suffix = std::to_string(op->id);
+    ports.push_back({"function_guard_" + suffix, 1});
+    for (unsigned i = 0; i < op->parameters.size(); ++i)
+      ports.push_back(
+          {"function_parameter_" + suffix + "_" + std::to_string(i),
+           storage.valueWidths.at(op->parameters[i])});
+    if (op->kind == StorageOpKind::CamWrite)
+      ports.push_back(
+          {"function_value_" + suffix, storage.valueWidths.at(op->value)});
+  }
+  return ports;
 }
 
 llvm::Expected<std::vector<StorageBridge>>
 circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
   std::vector<StorageBridge> requests;
-  std::vector<int64_t> reads;
+  std::vector<unsigned> reads;
   for (const auto &op : storage.operations) {
     StorageBridge bridge;
     bridge.storage = storage.id;
@@ -436,13 +295,15 @@ circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
       if (reads.size() == unsigned(std::numeric_limits<int>::max()))
         return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                        "Storage read batch count overflow");
-      bridge.kind = op.kind == StorageOpKind::Read ? "read" : "read_field";
+      bridge.kind = op.kind == StorageOpKind::Read
+                        ? StorageBridgeKind::Read
+                        : StorageBridgeKind::ReadField;
       bridge.width = storageMember(storage.entry, op.path).width;
       reads.push_back(bridge.width);
     } else if (op.kind == StorageOpKind::Foreach ||
                op.kind == StorageOpKind::ForeachField ||
                op.kind == StorageOpKind::CamQuery) {
-      bridge.kind = "query";
+      bridge.kind = StorageBridgeKind::Query;
       bridge.function = op.function;
       bridge.overflow = op.query == "ReadMatches";
       for (auto id : op.parameters)
@@ -456,7 +317,7 @@ circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
   if (!reads.empty()) {
     StorageBridge bridge;
     bridge.storage = storage.id;
-    bridge.kind = "batch";
+    bridge.kind = StorageBridgeKind::Batch;
     bridge.count = reads.size();
     bridge.width = storage.entry.width;
     bridge.results = std::move(reads);
@@ -464,7 +325,7 @@ circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
   }
   StorageBridge cycle;
   cycle.storage = storage.id;
-  cycle.kind = "cycle";
+  cycle.kind = StorageBridgeKind::Cycle;
   cycle.ports = storageCyclePorts(storage);
   if (storage.initialized)
     cycle.guards.push_back("reset");
@@ -592,7 +453,7 @@ LogicalResult StorageComposition::composeReads(
     const StorageBridge &bridge, ArrayRef<Operation *> reads, Value epoch,
     FModuleOp owner, const DenseMap<Value, Value> &values,
     ImplicitLocOpBuilder &builder) {
-  bool batch = bridge.kind == "batch";
+  bool batch = bridge.kind == StorageBridgeKind::Batch;
   llvm::StringMap<Value> inputs;
   inputs["epoch"] = epoch;
   for (auto [i, read] : llvm::enumerate(reads)) {
@@ -616,7 +477,7 @@ LogicalResult StorageComposition::composeQuery(
     const DenseMap<Value, Value> &values, ImplicitLocOpBuilder &builder) {
   Value overflowSink;
   if (bridge.overflow) {
-    auto overflow = overflowTargets.find({storage.id, uint64_t(bridge.op)});
+    auto overflow = overflowTargets.find({storage.id, bridge.op});
     if (overflow == overflowTargets.end())
       return op->emitError(
                  "missing IntentionOverflowAnnotation for Storage query ")
@@ -712,14 +573,15 @@ LogicalResult StorageComposition::compose(const StorageModel &storage,
   auto epoch = composeCycle(storage, bridges.back(), clock, reset, owner,
                             values, builder);
   for (auto &bridge : bridges.drop_back()) {
-    if (bridge.kind == "batch") {
+    if (bridge.kind == StorageBridgeKind::Batch) {
       if (batchReads &&
           failed(composeReads(bridge, reads, epoch, owner, values, builder)))
         return failure();
       continue;
     }
     auto *op = operations.lookup(bridge.op);
-    if (bridge.kind == "read" || bridge.kind == "read_field") {
+    if (bridge.kind == StorageBridgeKind::Read ||
+        bridge.kind == StorageBridgeKind::ReadField) {
       if (!batchReads &&
           failed(composeReads(bridge, {op}, epoch, owner, values, builder)))
         return failure();

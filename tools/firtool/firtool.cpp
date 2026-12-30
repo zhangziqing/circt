@@ -209,10 +209,6 @@ static cl::opt<bool>
     cppIntention("cpp-storage",
     cl::desc("Compile captured Intention dialect Storage contracts"),
     cl::init(false), cl::cat(mainCategory));
-static cl::opt<bool>
-    cppIntentionABI("cpp-storage-abi",
-    cl::desc("Compile a Storage bridge expressed in the Intention dialect"),
-    cl::init(false), cl::cat(mainCategory));
 static cl::opt<std::string> cppIntentionDirectory(
     "cpp-storage-dir",
     cl::desc("Output directory for Intention compilation artifacts"),
@@ -428,9 +424,8 @@ static LogicalResult processBuffer(
     TimingScope &ts, llvm::SourceMgr &sourceMgr,
     std::optional<std::unique_ptr<llvm::ToolOutputFile>> &outputFile) {
 
-  if (cppIntention || cppIntentionABI) {
-    if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout ||
-        (cppIntention && cppIntentionABI))
+  if (cppIntention) {
+    if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout)
       return emitError(
           UnknownLoc::get(&context),
           "Storage compilation requires --emit-cpp without other C++ modes");
@@ -755,7 +750,7 @@ static LogicalResult executeFirtool(MLIRContext &context,
                                     firtool::FirtoolOptions &firtoolOptions) {
   if (intentionInput.empty() != intentionCppDirectory.empty() ||
       (!intentionInput.empty() &&
-       (cppIntention || cppIntentionABI || cppIntentionLayout || cppPredicate ||
+       (cppIntention || cppIntentionLayout || cppPredicate ||
         outputFormat == OutputCpp || outputFormat == OutputParseOnly ||
         splitInputFile)) ||
       (intentionBatchReads && intentionInput.empty()))
@@ -777,7 +772,7 @@ static LogicalResult executeFirtool(MLIRContext &context,
 
   // Figure out the input format if unspecified.
   if (inputFormat == InputUnspecified) {
-    if (cppIntention || cppIntentionABI)
+    if (cppIntention)
       inputFormat = InputMLIRFile;
     else if (StringRef(inputFilename).ends_with(".fir"))
       inputFormat = InputFIRFile;

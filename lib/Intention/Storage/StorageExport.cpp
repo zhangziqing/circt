@@ -8,7 +8,6 @@
 
 #include "Storage/StorageInternals.h"
 #include "circt/Target/ExportCpp.h"
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Verifier.h"
 #include "llvm/ADT/STLExtras.h"
@@ -112,62 +111,24 @@ Expected<IntentionArtifacts> circt::intention::compileStorageContracts(
     IntentionImporter import, ModuleOp design, bool batchReads) {
   if (failed(verify(module)))
     return createStringError(inconvertibleErrorCode(), "invalid Intention IR");
-  IntentionArtifacts files;
-  auto bridges = module.getOps<BridgeOp>();
-  if (!bridges.empty()) {
-    if (design)
-      return createStringError(
-          inconvertibleErrorCode(),
-          "Storage composition requires Storage contracts");
-    if (!llvm::hasSingleElement(bridges) ||
-        module.getBody()->getOperations().size() != 1)
+  for (auto &op : *module.getBody())
+    if (!isa<StorageOp>(op)) {
+      op.emitError("expected captured Intention Storage contract");
       return createStringError(inconvertibleErrorCode(),
-                               "a bridge request must be the only operation");
-    auto request = *bridges.begin();
-    auto bridge = readStorageBridge(request);
-    if (!bridge)
-      return bridge.takeError();
-    files[bridge->name + ".sv"] = emitStorageBridgeSV(*bridge, bridge->name);
-    OpBuilder builder(module.getContext());
-    request->setAttr("name", builder.getStringAttr(bridge->name));
-    request->setAttr("words", builder.getI64IntegerAttr(bridge->packing.words));
-    SmallVector<int64_t> widths, offsets;
-    for (auto field : bridge->packing.fields) {
-      widths.push_back(field.width);
-      offsets.push_back(field.offset);
+                               "invalid Storage compilation input");
     }
-    request->setAttr("field_widths", builder.getDenseI64ArrayAttr(widths));
-    request->setAttr("field_offsets", builder.getDenseI64ArrayAttr(offsets));
-    request->setAttrs(builder.getDictionaryAttr(
-        {builder.getNamedAttr("kind", request.getKindAttr()),
-         builder.getNamedAttr("storage", request.getStorageAttr()),
-         builder.getNamedAttr("name", request->getAttr("name")),
-         builder.getNamedAttr("words", request->getAttr("words")),
-         builder.getNamedAttr("field_widths", request->getAttr("field_widths")),
-         builder.getNamedAttr("field_offsets",
-                              request->getAttr("field_offsets"))}));
-    raw_string_ostream stream(files["bridge.mlir"]);
-    module.print(stream, OpPrintingFlags().enableDebugInfo());
-  } else {
-    for (auto &op : *module.getBody())
-      if (!isa<StorageOp>(op)) {
-        op.emitError("expected captured Intention Storage contract");
-        return createStringError(inconvertibleErrorCode(),
-                                 "invalid Storage compilation input");
-      }
-    if (failed(resolveIntentionBodies(module, sourceDirectory, import)))
-      return createStringError(inconvertibleErrorCode(),
-                               "Storage callback import failed");
-    auto models = readStorageModels(module);
-    if (!models)
-      return models.takeError();
-    auto compiled = compileStorageModels(*models, compile, design, batchReads);
-    if (!compiled)
-      return compiled.takeError();
-    files = std::move(*compiled);
-    raw_string_ostream stream(files["intention.mlir"]);
-    module.print(stream, OpPrintingFlags().enableDebugInfo());
-  }
+  if (failed(resolveIntentionBodies(module, sourceDirectory, import)))
+    return createStringError(inconvertibleErrorCode(),
+                             "Storage callback import failed");
+  auto models = readStorageModels(module);
+  if (!models)
+    return models.takeError();
+  auto compiled = compileStorageModels(*models, compile, design, batchReads);
+  if (!compiled)
+    return compiled.takeError();
+  IntentionArtifacts files = std::move(*compiled);
+  raw_string_ostream stream(files["intention.mlir"]);
+  module.print(stream, OpPrintingFlags().enableDebugInfo());
   return files;
 }
 

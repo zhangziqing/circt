@@ -81,7 +81,7 @@ bool circt::intention::isValidSignalBinding(Attribute attr, Type type) {
           source == firrtl::UIntType::get(type.getContext(), *width));
 }
 
-bool circt::intention::isValidCallbackIdentifier(StringRef name) {
+static bool isValidCallbackIdentifier(StringRef name) {
   return !name.empty() && (llvm::isAlpha(name.front()) || name.front() == '_') &&
          llvm::all_of(name, [](char c) { return llvm::isAlnum(c) || c == '_'; });
 }
@@ -116,7 +116,7 @@ Type circt::intention::getFieldType(Type type, ArrayAttr path) {
   return type;
 }
 
-firrtl::CircuitOp circt::intention::getCallbackCircuit(FunctionOp function) {
+static firrtl::CircuitOp getCallbackCircuit(FunctionOp function) {
   if (function.getBody().front().empty())
     return {};
   auto circuits = function.getBody().front().getOps<firrtl::CircuitOp>();
@@ -144,17 +144,11 @@ std::optional<int64_t> circt::intention::getValueId(Value value) {
       return id.getInt();
     return std::nullopt;
   }
-  auto result = dyn_cast<OpResult>(value);
+  auto result = cast<OpResult>(value);
   auto ids = owner->getAttrOfType<DenseI64ArrayAttr>("result_ids");
-  if (!result || !ids || result.getResultNumber() >= ids.size())
+  if (!ids || result.getResultNumber() >= ids.size())
     return std::nullopt;
   return ids[result.getResultNumber()];
-}
-
-std::optional<StringRef> circt::intention::getInstancePath(Operation *op) {
-  if (auto path = op->getAttrOfType<StringAttr>("instance_path"))
-    return path.getValue();
-  return std::nullopt;
 }
 
 LogicalResult FunctionOp::verifyRegions() {
@@ -180,9 +174,10 @@ LogicalResult FunctionOp::verifyRegions() {
     return emitOpError("requires exactly one FIRRTL circuit");
   if (getBody().front().getOperations().size() != 1)
     return emitOpError("unexpected operation beside callback circuit");
-  auto module = getCallbackModule(*this);
-  if (!module)
+  auto modules = circuit.getOps<firrtl::FModuleOp>();
+  if (!llvm::hasSingleElement(modules))
     return emitOpError("requires exactly one FIRRTL callback module");
+  auto module = *modules.begin();
   if (module.getName() != getModuleName() ||
       module.getNumPorts() != getInputs().size() + 1)
     return emitOpError("invalid captured callback ports");
@@ -216,9 +211,8 @@ LogicalResult SignalOp::verify() {
 
 LogicalResult ConstantOp::verify() {
   auto type = getValue().getType();
-  auto width = getLogicalBitWidth(type);
-  if (getIdAttr().getInt() < 0 || !isLogicalType(type) || !width ||
-      getBits().getActiveBits() > uint64_t(*width))
+  if (getIdAttr().getInt() < 0 || !isLogicalType(type) ||
+      getBits().getActiveBits() > uint64_t(*getLogicalBitWidth(type)))
     return emitOpError("constant exceeds its logical type width");
   return success();
 }
