@@ -49,16 +49,6 @@ LogicalResult circt::intention::exportStorageCallback(ModuleOp module,
   return success();
 }
 
-LogicalResult circt::intention::exportStorageLayout(ModuleOp module,
-                                                    raw_ostream &os) {
-  auto analysis = analyzeStorage(module);
-  if (failed(analysis))
-    return failure();
-  emitStorageLayout(analysis->entry, analysis->name,
-                    planStoragePhysicalLayout(*analysis), os);
-  return success();
-}
-
 static FailureOr<IntentionArtifacts>
 compileStorageModels(ArrayRef<StorageModel> models, IntentionCompiler compile,
                      ModuleOp design, bool batchReads) {

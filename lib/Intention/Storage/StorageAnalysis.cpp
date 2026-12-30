@@ -61,20 +61,11 @@ std::optional<Range> selection(Value value, Value root) {
   }
   return std::nullopt;
 }
-Value aggregateRoot(Value value) {
-  while (auto *op = value.getDefiningOp()) {
-    if (!isa<firrtl::SubfieldOp, firrtl::SubindexOp>(op))
-      break;
-    value = op->getOperand(0);
-  }
-  return value;
-}
 } // namespace
 
 namespace {
 void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
-                     unsigned &site, bool writeback, bool fieldWrite,
-                     unsigned inputOffset = 0) {
+                     unsigned &site, unsigned inputOffset = 0) {
   auto entry = function.getBodyBlock()->getArgument(0);
   unsigned bulk = site++;
   function.walk([&](Operation *op) {
@@ -94,17 +85,7 @@ void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
         }
     };
     if (auto connect = dyn_cast<firrtl::FConnectLike>(op)) {
-      auto source = selection(connect.getSrc(), entry);
-      // StorageWrite_ modules encode a field-write operation, whose identity
-      // default only describes preserved fields. Actual update callbacks keep
-      // their complete ordered writeback, including identity fields.
-      if (fieldWrite && source)
-        return;
-      mark(source, false, false, bulk);
-      auto root = aggregateRoot(connect.getDest());
-      if (writeback && root != entry && root.getType() == analysis.entry.type &&
-          !(fieldWrite && source))
-        mark(selection(connect.getDest(), root), true, false, bulk);
+      mark(selection(connect.getSrc(), entry), false, false, bulk);
       return;
     }
     auto name = op->getName().getStringRef();
@@ -128,47 +109,6 @@ void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
   });
 }
 } // namespace
-
-FailureOr<StorageAnalysis>
-circt::intention::analyzeStorage(ModuleOp module) {
-  auto circuits = module.getOps<firrtl::CircuitOp>();
-  if (!llvm::hasSingleElement(circuits)) {
-    module.emitError("C++ layout requires one Storage context circuit");
-    return failure();
-  }
-  auto circuit = *circuits.begin();
-  auto modules = circuit.getOps<firrtl::FModuleOp>();
-  if (modules.empty() || (*modules.begin()).getNumPorts() == 0) {
-    module.emitError("C++ layout requires a typed Entry input");
-    return failure();
-  }
-  StorageAnalysis analysis;
-  auto first = *modules.begin();
-  auto schema =
-      EntryLayout::get(first.getBodyBlock()->getArgument(0).getType());
-  analysis.name = first.getName().str();
-  if (failed(schema)) {
-    first.emitError(
-        "C++ layout requires nonempty passive fields with known widths");
-    return failure();
-  }
-  analysis.entry = std::move(*schema);
-  analysis.accesses.resize(analysis.entry.fields.size());
-  unsigned site = 0;
-  for (auto function : modules) {
-    if (!function.getNumPorts())
-      continue;
-    auto entry = function.getBodyBlock()->getArgument(0);
-    if (entry.getType() != analysis.entry.type) {
-      function.emitError("Storage functions must share one Entry type");
-      return failure();
-    }
-    analyzeFunction(function, analysis, site,
-                    !function.getName().startswith("StorageRead_"),
-                    function.getName().startswith("StorageWrite_"));
-  }
-  return analysis;
-}
 
 // Static costs describe IR sites rather than measured execution frequencies.
 static int64_t storageGroupCost(llvm::ArrayRef<unsigned> group,
@@ -313,7 +253,7 @@ circt::intention::analyzeStorage(const StorageModel &storage) {
       offsets.insert(0);
     }
     for (unsigned offset : offsets)
-      analyzeFunction(module, analysis, site, false, false, offset);
+      analyzeFunction(module, analysis, site, offset);
   }
   return analysis;
 }

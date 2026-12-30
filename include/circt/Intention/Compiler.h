@@ -40,10 +40,6 @@ compileIntention(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
                  IntentionCompiler compile, IntentionImporter import,
                  mlir::ModuleOp design = {}, bool batchReads = false);
 
-/// Emit the shared C++ layout and grouped state template for a Storage context.
-mlir::LogicalResult exportStorageLayout(mlir::ModuleOp module,
-                                        llvm::raw_ostream &os);
-
 /// Preserve the Storage Entry type in IR and introduce its packed compatibility
 /// port before standard FIRRTL lowering.
 mlir::LogicalResult prepareStorageEntry(mlir::ModuleOp module);

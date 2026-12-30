@@ -213,10 +213,6 @@ static cl::opt<std::string> cppIntentionDirectory(
     "cpp-storage-dir",
     cl::desc("Output directory for Intention compilation artifacts"),
     cl::init(""), cl::cat(mainCategory));
-static cl::opt<bool> cppIntentionLayout(
-    "cpp-storage-layout",
-    cl::desc("Generate one shared layout from Storage context IR"),
-    cl::init(false), cl::cat(mainCategory));
 static cl::opt<std::string>
     intentionInput("intention-input",
                    cl::desc("Compose captured Intention MLIR with the circuit"),
@@ -422,7 +418,7 @@ static LogicalResult processBuffer(
     std::optional<std::unique_ptr<llvm::ToolOutputFile>> &outputFile) {
 
   if (cppIntention) {
-    if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout)
+    if (outputFormat != OutputCpp || cppPredicate)
       return emitError(
           UnknownLoc::get(&context),
           "Storage compilation requires --emit-cpp without other C++ modes");
@@ -513,13 +509,6 @@ static LogicalResult processBuffer(
     if (failed(artifacts))
       return failure();
     intentionArtifacts = std::move(*artifacts);
-  }
-
-  if (cppIntentionLayout) {
-    if (outputFormat != OutputCpp || cppPredicate || cppDisableFilter)
-      return module->emitError(
-          "C++ storage layout requires --emit-cpp without predicate options");
-    return intention::exportStorageLayout(*module, (*outputFile)->os());
   }
 
   if (outputFormat == OutputCpp &&
@@ -754,7 +743,7 @@ static LogicalResult executeFirtool(MLIRContext &context,
                                     firtool::FirtoolOptions &firtoolOptions) {
   if (intentionInput.empty() != intentionCppDirectory.empty() ||
       (!intentionInput.empty() &&
-       (cppIntention || cppIntentionLayout || cppPredicate ||
+       (cppIntention || cppPredicate ||
         outputFormat == OutputCpp || outputFormat == OutputParseOnly ||
         splitInputFile)) ||
       (intentionBatchReads && intentionInput.empty()))

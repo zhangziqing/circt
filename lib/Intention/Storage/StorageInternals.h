@@ -148,7 +148,6 @@ struct PhysicalLayout {
   llvm::SmallVector<unsigned> groupOf, shifts;
 };
 
-mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
 mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageModel &storage);
 PhysicalLayout planStoragePhysicalLayout(const StorageAnalysis &analysis);
 
