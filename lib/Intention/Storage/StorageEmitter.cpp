@@ -6,9 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Emitter.h"
-#include "Entry.h"
-#include "IntentionAnalysis.h"
+#include "Storage/StorageInternals.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"

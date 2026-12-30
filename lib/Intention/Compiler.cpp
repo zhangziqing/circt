@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "circt/Intention/Compiler.h"
-#include "Storage/Emitter.h"
+#include "Storage/StorageInternals.h"
 
 using namespace circt;
 using namespace circt::intention;
