@@ -9,11 +9,16 @@
 #ifndef CIRCT_INTENTION_INTENTIONINTERNALS_H
 #define CIRCT_INTENTION_INTENTIONINTERNALS_H
 
+#include "circt/Dialect/FIRRTL/FIRRTLAnnotationHelper.h"
+#include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "circt/Dialect/Intention/IntentionOps.h"
 #include "circt/Intention/Artifacts.h"
 #include "circt/Intention/Compiler.h"
+#include "mlir/IR/ImplicitLocOpBuilder.h"
+#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include <string>
@@ -84,6 +89,55 @@ readCapturedFunction(intention::FunctionOp function);
 /// names, and structurally equivalent FIRRTL IR (ignoring locations).
 bool isEquivalentCapturedFunction(const CapturedFunction &lhs,
                                   const CapturedFunction &rhs);
+
+/// Shared FIRRTL circuit composition helper for Intention backends.
+///
+/// Manages owner-module specialization along absolute instance paths, local
+/// signal binding, zero-default anchor driving, and inline external-module
+/// instantiation. Edits the FIRRTL circuit in place.
+class CircuitComposer {
+public:
+  explicit CircuitComposer(firrtl::CircuitOp circuit);
+
+  firrtl::CircuitOp getCircuit() const { return circuit; }
+
+  /// Resolve \p instancePath from the circuit top, cloning shared modules when
+  /// multiple instances reference the same definition so each Intention
+  /// instance receives an isolated owner module.
+  mlir::FailureOr<firrtl::FModuleOp>
+  getOrSpecializeOwner(llvm::StringRef instancePath);
+
+  /// Resolve a captured signal dictionary belonging to \p ownerPath into a
+  /// FIRRTL value inside \p owner, checking width compatibility.
+  mlir::Value bindLocalSignal(mlir::DictionaryAttr signal,
+                              llvm::StringRef ownerPath,
+                              firrtl::FModuleOp owner,
+                              mlir::ImplicitLocOpBuilder &builder);
+
+  /// Bitcast a passive FIRRTL value to an unsigned packed integer of the same
+  /// bit width if it is not already that UInt type.
+  mlir::Value packToUInt(mlir::Value value,
+                         mlir::ImplicitLocOpBuilder &builder) const;
+
+  /// Replace the unconditional zero-default driver on a captured anchor \p sink
+  /// with \p source.
+  mlir::LogicalResult driveAnchor(mlir::Value sink, mlir::Value source,
+                                  mlir::ImplicitLocOpBuilder &builder);
+
+  /// Declare an inline SystemVerilog `firrtl.extmodule`, instantiate it in
+  /// \p owner, connect \p inputs, and return the output port values.
+  llvm::StringMap<mlir::Value> instantiateInlineModule(
+      llvm::StringRef moduleName, llvm::StringRef svText,
+      llvm::ArrayRef<IntentionPort> modulePorts,
+      const llvm::StringMap<mlir::Value> &inputs, firrtl::FModuleOp owner,
+      mlir::ImplicitLocOpBuilder &builder);
+
+private:
+  firrtl::CircuitOp circuit;
+  mlir::SymbolTable symbols;
+  firrtl::CircuitTargetCache targets;
+  llvm::StringMap<firrtl::FModuleOp> owners;
+};
 
 } // namespace circt::intention
 

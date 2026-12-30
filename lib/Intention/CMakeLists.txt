@@ -8,6 +8,7 @@ add_circt_library(CIRCTIntentionCompiler
   Artifacts.cpp
   CapturedFunction.cpp
   Compiler.cpp
+  Composition.cpp
   DPI.cpp
   Storage/Compose.cpp
   Storage/Entry.cpp
