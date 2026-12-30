@@ -19,13 +19,13 @@
 #include <vector>
 
 using namespace circt;
-using namespace circt::ExportCpp;
+using namespace circt::intention;
 using namespace llvm;
 using namespace mlir;
 
-LogicalResult ExportCpp::exportStorageCallbackImpl(ModuleOp module,
-                                                   raw_ostream &os) {
-  auto entry = getCppEntry(module);
+LogicalResult circt::intention::exportStorageCallbackImpl(ModuleOp module,
+                                                          raw_ostream &os) {
+  auto entry = getStorageEntry(module);
   if (failed(entry))
     return failure();
   std::string generatedCode;
@@ -39,13 +39,13 @@ LogicalResult ExportCpp::exportStorageCallbackImpl(ModuleOp module,
   return success();
 }
 
-LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
-                                         llvm::raw_ostream &os) {
-  auto analysis = analyzeIntention(module);
+LogicalResult circt::intention::exportStorageLayoutImpl(ModuleOp module,
+                                                        raw_ostream &os) {
+  auto analysis = analyzeStorage(module);
   if (failed(analysis))
     return failure();
   return emitStorageLayout(analysis->entry, analysis->name,
-                           planPhysicalLayout(*analysis), os);
+                           planStoragePhysicalLayout(*analysis), os);
 }
 
 static Expected<IntentionArtifacts>
@@ -54,40 +54,41 @@ compileStorageModels(ArrayRef<StorageModel> models, IntentionCompiler compile,
   IntentionArtifacts files;
   std::map<uint64_t, const CapturedFunction *> functions;
   std::set<uint64_t> predicates;
-  std::vector<std::vector<IntentionBridge>> interfaces;
+  std::vector<std::vector<StorageBridge>> interfaces;
   for (const auto &s : models) {
-    auto prepared = prepareIntentionInterfaces(s);
+    auto prepared = prepareStorageInterfaces(s);
     if (!prepared)
       return prepared.takeError();
     for (const auto &bridge : *prepared)
-      files[bridge.name + ".sv"] = emitIntentionBridge(bridge, bridge.name);
+      files[bridge.name + ".sv"] = emitStorageBridgeSV(bridge, bridge.name);
     interfaces.push_back(std::move(*prepared));
     for (const auto &op : s.operations)
       if (op.kind == StorageOpKind::CamWrite ||
           op.kind == StorageOpKind::CamQuery)
         predicates.insert(op.function);
-    for (auto &f : s.functions)
+    for (const auto &f : s.functions)
       functions.emplace(f.id, &f);
-    auto analysis = analyzeIntention(s);
+    auto analysis = analyzeStorage(s);
     if (failed(analysis))
       return createStringError(inconvertibleErrorCode(),
                                "Storage analysis failed");
     std::string layout;
     raw_string_ostream layoutOS(layout);
     if (failed(emitStorageLayout(analysis->entry, analysis->name,
-                                 planPhysicalLayout(*analysis), layoutOS)))
+                                 planStoragePhysicalLayout(*analysis),
+                                 layoutOS)))
       return createStringError(inconvertibleErrorCode(),
                                "Storage layout emission failed");
     files["storage_layout_" + std::to_string(s.id) + ".hpp"] =
         std::move(layout);
   }
   if (design &&
-      failed(composeIntention(design, models, interfaces, batchReads)))
+      failed(composeStorageContracts(design, models, interfaces, batchReads)))
     return createStringError(inconvertibleErrorCode(),
                              "Storage circuit composition failed");
-  for (auto &item : functions) {
-    auto &f = *item.second;
-    auto predicate = predicates.count(f.id);
+  for (const auto &item : functions) {
+    const auto &f = *item.second;
+    bool predicate = predicates.count(f.id);
     auto source = compile(*f.ir, predicate ? IntentionCompileKind::Predicate
                                            : IntentionCompileKind::Function);
     if (!source)
@@ -97,22 +98,22 @@ compileStorageModels(ArrayRef<StorageModel> models, IntentionCompiler compile,
   }
   if (!functions.empty())
     files["storage_functions.hpp"] =
-        intentionFunctionBindings(functions, predicates);
-  files["storage_dpi.cpp"] = intentionExecutionCpp(models, interfaces);
+        emitStorageFunctionBindings(functions, predicates);
+  files["storage_dpi.cpp"] = emitStorageExecutionCpp(models, interfaces);
   std::string runtime;
   raw_string_ostream runtimeStream(runtime);
-  emitIntentionRuntime(runtimeStream);
+  emitStorageRuntime(runtimeStream);
   files["storage.hpp"] = std::move(runtime);
   return std::move(files);
 }
 
-Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
+Expected<IntentionArtifacts> circt::intention::compileStorageContracts(
     ModuleOp module, StringRef sourceDirectory, IntentionCompiler compile,
     IntentionImporter import, ModuleOp design, bool batchReads) {
   if (failed(verify(module)))
     return createStringError(inconvertibleErrorCode(), "invalid Intention IR");
-  std::map<std::string, std::string> files;
-  auto bridges = module.getOps<intention::BridgeOp>();
+  IntentionArtifacts files;
+  auto bridges = module.getOps<BridgeOp>();
   if (!bridges.empty()) {
     if (design)
       return createStringError(
@@ -123,10 +124,10 @@ Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
       return createStringError(inconvertibleErrorCode(),
                                "a bridge request must be the only operation");
     auto request = *bridges.begin();
-    auto bridge = readIntentionBridge(request);
+    auto bridge = readStorageBridge(request);
     if (!bridge)
       return bridge.takeError();
-    files[bridge->name + ".sv"] = emitIntentionBridge(*bridge, bridge->name);
+    files[bridge->name + ".sv"] = emitStorageBridgeSV(*bridge, bridge->name);
     OpBuilder builder(module.getContext());
     request->setAttr("name", builder.getStringAttr(bridge->name));
     request->setAttr("words", builder.getI64IntegerAttr(bridge->packing.words));
@@ -149,7 +150,7 @@ Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
     module.print(stream, OpPrintingFlags().enableDebugInfo());
   } else {
     for (auto &op : *module.getBody())
-      if (!isa<intention::StorageOp>(op)) {
+      if (!isa<StorageOp>(op)) {
         op.emitError("expected captured Intention Storage contract");
         return createStringError(inconvertibleErrorCode(),
                                  "invalid Storage compilation input");
@@ -170,15 +171,13 @@ Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
   return files;
 }
 
-LogicalResult circt::ExportCpp::exportCppStorage(ModuleOp module,
-                                                 StringRef directory,
-                                                 StringRef sourceDirectory,
-                                                 IntentionCompiler compile,
-                                                 IntentionImporter import) {
+LogicalResult circt::intention::exportStorageContracts(
+    ModuleOp module, StringRef directory, StringRef sourceDirectory,
+    IntentionCompiler compile, IntentionImporter import) {
   if (directory.empty())
     return module.emitError("Storage compilation requires --cpp-storage-dir");
-  auto files = compileCppStorage(module, sourceDirectory, compile, import);
+  auto files = compileStorageContracts(module, sourceDirectory, compile, import);
   if (!files)
     return module.emitError(toString(files.takeError()));
-  return intention::writeIntentionArtifacts(module, directory, *files);
+  return writeIntentionArtifacts(module, directory, *files);
 }

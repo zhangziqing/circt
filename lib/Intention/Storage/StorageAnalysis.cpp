@@ -21,7 +21,7 @@
 #include <optional>
 
 using namespace circt;
-using namespace circt::ExportCpp;
+using namespace circt::intention;
 using namespace mlir;
 namespace {
 using Range = std::pair<unsigned, unsigned>;
@@ -74,7 +74,7 @@ Value aggregateRoot(Value value) {
 } // namespace
 
 namespace {
-void analyzeFunction(firrtl::FModuleOp function, IntentionAnalysis &analysis,
+void analyzeFunction(firrtl::FModuleOp function, StorageAnalysis &analysis,
                      unsigned &site, bool writeback, bool fieldWrite,
                      unsigned inputOffset = 0) {
   auto entry = function.getBodyBlock()->getArgument(0);
@@ -131,8 +131,8 @@ void analyzeFunction(firrtl::FModuleOp function, IntentionAnalysis &analysis,
 }
 } // namespace
 
-FailureOr<ExportCpp::IntentionAnalysis>
-ExportCpp::analyzeIntention(ModuleOp module) {
+FailureOr<StorageAnalysis>
+circt::intention::analyzeStorage(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
   if (!llvm::hasSingleElement(circuits)) {
     module.emitError("C++ layout requires one Storage context circuit");
@@ -144,7 +144,7 @@ ExportCpp::analyzeIntention(ModuleOp module) {
     module.emitError("C++ layout requires a typed Entry input");
     return failure();
   }
-  IntentionAnalysis analysis;
+  StorageAnalysis analysis;
   auto first = *modules.begin();
   auto schema =
       EntryLayout::get(first.getBodyBlock()->getArgument(0).getType());
@@ -173,8 +173,8 @@ ExportCpp::analyzeIntention(ModuleOp module) {
 }
 
 // Static costs describe IR sites rather than measured execution frequencies.
-int64_t ExportCpp::intentionCost(llvm::ArrayRef<unsigned> group,
-                                 const IntentionAnalysis &analysis) {
+int64_t circt::intention::storageGroupCost(llvm::ArrayRef<unsigned> group,
+                                           const StorageAnalysis &analysis) {
   constexpr int loadCost = 8, storeCost = 8, extractCost = 2, rmwCost = 5;
   std::set<unsigned> reads, writes;
   unsigned width = 0, accesses = 0;
@@ -266,9 +266,9 @@ void PredicateAnalysis::collect(Value value) {
       collect(operand);
 }
 
-FailureOr<IntentionAnalysis>
-ExportCpp::analyzeIntention(const StorageModel &storage) {
-  IntentionAnalysis analysis;
+FailureOr<StorageAnalysis>
+circt::intention::analyzeStorage(const StorageModel &storage) {
+  StorageAnalysis analysis;
   analysis.entry = storage.entry;
   analysis.name = "Storage_" + std::to_string(storage.id);
   analysis.accesses.resize(analysis.entry.fields.size());
@@ -326,7 +326,7 @@ ExportCpp::analyzeIntention(const StorageModel &storage) {
 }
 
 PhysicalLayout
-ExportCpp::planPhysicalLayout(const IntentionAnalysis &analysis) {
+circt::intention::planStoragePhysicalLayout(const StorageAnalysis &analysis) {
   using Group = llvm::SmallVector<unsigned>;
   llvm::SmallVector<Group> groups;
   for (unsigned i = 0; i < analysis.entry.fields.size(); ++i)
@@ -348,9 +348,9 @@ ExportCpp::planPhysicalLayout(const IntentionAnalysis &analysis) {
       }
       if (!eligible || width > 128)
         continue;
-      auto improvement = intentionCost(groups[i], analysis) +
-                         intentionCost(groups[i + 1], analysis) -
-                         intentionCost(merged, analysis);
+      auto improvement = storageGroupCost(groups[i], analysis) +
+                         storageGroupCost(groups[i + 1], analysis) -
+                         storageGroupCost(merged, analysis);
       if (improvement > gain) {
         gain = improvement;
         selected = i;
@@ -372,7 +372,7 @@ ExportCpp::planPhysicalLayout(const IntentionAnalysis &analysis) {
       width += analysis.entry.fields[field].width;
     }
     plan.groups.push_back(
-        {group.value(), width, intentionCost(group.value(), analysis)});
+        {group.value(), width, storageGroupCost(group.value(), analysis)});
   }
   return plan;
 }
@@ -463,7 +463,7 @@ llvm::SmallVector<EntrySlice> EntryLayout::slices(unsigned offset,
   return result;
 }
 
-FailureOr<EntryLayout> ExportCpp::getCppEntry(ModuleOp module) {
+FailureOr<EntryLayout> circt::intention::getStorageEntry(ModuleOp module) {
   auto type = module->getAttrOfType<TypeAttr>("cpp.entry_type");
   if (!type)
     return EntryLayout{};
@@ -473,7 +473,7 @@ FailureOr<EntryLayout> ExportCpp::getCppEntry(ModuleOp module) {
   return schema;
 }
 
-LogicalResult ExportCpp::prepareCppEntry(ModuleOp module) {
+LogicalResult circt::intention::prepareStorageEntryImpl(ModuleOp module) {
   auto circuits = module.getOps<firrtl::CircuitOp>();
   if (circuits.empty())
     return success();
@@ -565,7 +565,7 @@ std::optional<EntryField> EntryLayout::member(llvm::StringRef path) const {
   return result;
 }
 
-EntryField circt::ExportCpp::storageMember(const EntryLayout &shape,
+EntryField circt::intention::storageMember(const EntryLayout &shape,
                                            StringRef path) {
   auto field = shape.member(path);
   assert(field && "validated Storage field");
@@ -621,7 +621,7 @@ static StorageOpKind classifyStorageOp(Operation &op) {
 }
 
 llvm::Expected<std::vector<StorageModel>>
-ExportCpp::readStorageModels(ModuleOp module) {
+circt::intention::readStorageModels(ModuleOp module) {
   if (failed(verify(module)))
     return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                    "invalid Intention IR");

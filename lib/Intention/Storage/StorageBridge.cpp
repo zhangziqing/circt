@@ -22,9 +22,10 @@
 using namespace circt;
 using namespace circt::ExportCpp;
 using namespace circt::firrtl;
+using namespace circt::intention;
 using namespace mlir;
 
-std::vector<IntentionPort> IntentionBridge::getModulePorts() const {
+std::vector<IntentionPort> StorageBridge::getModulePorts() const {
   if (kind == "cycle") {
     IntentionPort clock{"clock", 1};
     clock.isClock = true;
@@ -53,7 +54,7 @@ std::vector<IntentionPort> IntentionBridge::getModulePorts() const {
   return result;
 }
 
-static std::string svModulePorts(const IntentionBridge &bridge) {
+static std::string svModulePorts(const StorageBridge &bridge) {
   std::string result;
   for (auto &port : bridge.getModulePorts()) {
     if (!result.empty())
@@ -77,7 +78,7 @@ static std::string join(ArrayRef<std::string> names,
                         StringRef separator = ", ") {
   return llvm::join(names, separator);
 }
-static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
+static std::string readBridge(const StorageBridge &bridge, StringRef name) {
   const bool batch = bridge.kind == "batch";
   const unsigned count = batch ? bridge.count : 1;
   const auto &symbol = bridge.symbol;
@@ -121,7 +122,7 @@ static std::string readBridge(const IntentionBridge &bridge, StringRef name) {
          "  always_comb begin\n    " + symbol + "(" + call + ");\n" + outputs +
          "  end\nendmodule\n";
 }
-static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
+static std::string queryBridge(const StorageBridge &bridge, StringRef name) {
   const auto &packing = bridge.packing;
   const auto &symbol = bridge.symbol;
   std::string locals, call = formatSvDpiValues(bridge.arguments), outputs,
@@ -144,7 +145,7 @@ static std::string queryBridge(const IntentionBridge &bridge, StringRef name) {
          "(epoch" + call + ", overflow);\n    end\n" + outputs +
          "  end\nendmodule\n";
 }
-static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
+static std::string cycleBridge(const StorageBridge &bridge, StringRef name) {
   const auto &symbol = bridge.symbol;
   auto active = bridge.guards.empty() ? "1'b0" : join(bridge.guards, " || ");
   return "module " + name.str() + "(" + svModulePorts(bridge) +
@@ -157,7 +158,7 @@ static std::string cycleBridge(const IntentionBridge &bridge, StringRef name) {
          formatSvDpiValues(bridge.arguments) +
          ");\n    epoch <= ~epoch;\n    end\n  end\nendmodule\n";
 }
-std::string circt::ExportCpp::emitIntentionBridge(const IntentionBridge &bridge,
+std::string circt::intention::emitStorageBridgeSV(const StorageBridge &bridge,
                                                   StringRef name) {
   if (bridge.kind == "read" || bridge.kind == "read_field" ||
       bridge.kind == "batch")
@@ -203,7 +204,7 @@ orderCyclePorts(std::vector<IntentionPort> ports) {
   return ports;
 }
 
-static llvm::Error validateStorageBridgeRequest(IntentionBridge &bridge) {
+static llvm::Error validateStorageBridgeRequest(StorageBridge &bridge) {
   auto positive = [](int64_t width) {
     return width > 0 && width <= std::numeric_limits<int>::max();
   };
@@ -246,8 +247,8 @@ static llvm::Error validateStorageBridgeRequest(IntentionBridge &bridge) {
   return llvm::Error::success();
 }
 
-static llvm::Expected<IntentionBridge>
-prepareIntentionBridge(IntentionBridge bridge) {
+static llvm::Expected<StorageBridge>
+prepareStorageBridge(StorageBridge bridge) {
   uint64_t total = 0;
   for (auto width : bridge.results)
     total += uint64_t(width) + 63;
@@ -321,9 +322,9 @@ prepareIntentionBridge(IntentionBridge bridge) {
   return bridge;
 }
 
-llvm::Expected<IntentionBridge>
-circt::ExportCpp::readIntentionBridge(intention::BridgeOp request) {
-  IntentionBridge bridge;
+llvm::Expected<StorageBridge>
+circt::intention::readStorageBridge(BridgeOp request) {
+  StorageBridge bridge;
   bridge.kind = request.getKind().str();
   bridge.storage = request.getStorageAttr().getInt();
   auto integer = [&](StringRef key, int64_t &value) {
@@ -390,7 +391,7 @@ circt::ExportCpp::readIntentionBridge(intention::BridgeOp request) {
   }
   if (auto error = validateStorageBridgeRequest(bridge))
     return std::move(error);
-  return prepareIntentionBridge(std::move(bridge));
+  return prepareStorageBridge(std::move(bridge));
 }
 
 static std::vector<IntentionPort>
@@ -423,12 +424,12 @@ storageCyclePorts(const StorageModel &storage) {
   return orderCyclePorts(std::move(ports));
 }
 
-llvm::Expected<std::vector<IntentionBridge>>
-circt::ExportCpp::prepareIntentionInterfaces(const StorageModel &storage) {
-  std::vector<IntentionBridge> requests;
+llvm::Expected<std::vector<StorageBridge>>
+circt::intention::prepareStorageInterfaces(const StorageModel &storage) {
+  std::vector<StorageBridge> requests;
   std::vector<int64_t> reads;
   for (const auto &op : storage.operations) {
-    IntentionBridge bridge;
+    StorageBridge bridge;
     bridge.storage = storage.id;
     bridge.op = op.id;
     if (op.kind == StorageOpKind::Read || op.kind == StorageOpKind::ReadField) {
@@ -453,7 +454,7 @@ circt::ExportCpp::prepareIntentionInterfaces(const StorageModel &storage) {
     requests.push_back(std::move(bridge));
   }
   if (!reads.empty()) {
-    IntentionBridge bridge;
+    StorageBridge bridge;
     bridge.storage = storage.id;
     bridge.kind = "batch";
     bridge.count = reads.size();
@@ -461,7 +462,7 @@ circt::ExportCpp::prepareIntentionInterfaces(const StorageModel &storage) {
     bridge.results = std::move(reads);
     requests.push_back(std::move(bridge));
   }
-  IntentionBridge cycle;
+  StorageBridge cycle;
   cycle.storage = storage.id;
   cycle.kind = "cycle";
   cycle.ports = storageCyclePorts(storage);
@@ -478,7 +479,7 @@ circt::ExportCpp::prepareIntentionInterfaces(const StorageModel &storage) {
       cycle.guards.push_back("function_guard_" + std::to_string(op.id));
   requests.push_back(std::move(cycle));
   for (auto &bridge : requests) {
-    auto prepared = prepareIntentionBridge(std::move(bridge));
+    auto prepared = prepareStorageBridge(std::move(bridge));
     if (!prepared)
       return prepared.takeError();
     bridge = std::move(*prepared);
@@ -495,24 +496,24 @@ public:
   explicit StorageComposition(CircuitOp circuit);
 
   LogicalResult compose(const StorageModel &storage,
-                        ArrayRef<IntentionBridge> bridges, bool batchReads);
+                        ArrayRef<StorageBridge> bridges, bool batchReads);
 
 private:
-  llvm::StringMap<Value> instantiateBridge(const IntentionBridge &bridge,
+  llvm::StringMap<Value> instantiateBridge(const StorageBridge &bridge,
                                            const llvm::StringMap<Value> &inputs,
                                            FModuleOp owner,
                                            ImplicitLocOpBuilder &builder);
-  Value composeCycle(const StorageModel &storage, const IntentionBridge &bridge,
+  Value composeCycle(const StorageModel &storage, const StorageBridge &bridge,
                      Value clock, Value reset, FModuleOp owner,
                      const DenseMap<Value, Value> &values,
                      ImplicitLocOpBuilder &builder);
-  LogicalResult composeReads(const IntentionBridge &bridge,
+  LogicalResult composeReads(const StorageBridge &bridge,
                              ArrayRef<Operation *> reads, Value epoch,
                              FModuleOp owner,
                              const DenseMap<Value, Value> &values,
                              ImplicitLocOpBuilder &builder);
   LogicalResult composeQuery(const StorageModel &storage,
-                             const IntentionBridge &bridge, Operation *op,
+                             const StorageBridge &bridge, Operation *op,
                              StringRef path, Value epoch, FModuleOp owner,
                              const DenseMap<Value, Value> &values,
                              ImplicitLocOpBuilder &builder);
@@ -542,15 +543,15 @@ StorageComposition::StorageComposition(CircuitOp circuit) : composer(circuit) {
 }
 
 llvm::StringMap<Value> StorageComposition::instantiateBridge(
-    const IntentionBridge &bridge, const llvm::StringMap<Value> &inputs,
+    const StorageBridge &bridge, const llvm::StringMap<Value> &inputs,
     FModuleOp owner, ImplicitLocOpBuilder &builder) {
   return composer.instantiateInlineModule(
-      bridge.name, emitIntentionBridge(bridge, bridge.name),
+      bridge.name, emitStorageBridgeSV(bridge, bridge.name),
       bridge.getModulePorts(), inputs, owner, builder);
 }
 
 Value StorageComposition::composeCycle(const StorageModel &storage,
-                                       const IntentionBridge &bridge,
+                                       const StorageBridge &bridge,
                                        Value clock, Value reset,
                                        FModuleOp owner,
                                        const DenseMap<Value, Value> &values,
@@ -588,7 +589,7 @@ Value StorageComposition::composeCycle(const StorageModel &storage,
 }
 
 LogicalResult StorageComposition::composeReads(
-    const IntentionBridge &bridge, ArrayRef<Operation *> reads, Value epoch,
+    const StorageBridge &bridge, ArrayRef<Operation *> reads, Value epoch,
     FModuleOp owner, const DenseMap<Value, Value> &values,
     ImplicitLocOpBuilder &builder) {
   bool batch = bridge.kind == "batch";
@@ -610,7 +611,7 @@ LogicalResult StorageComposition::composeReads(
 }
 
 LogicalResult StorageComposition::composeQuery(
-    const StorageModel &storage, const IntentionBridge &bridge, Operation *op,
+    const StorageModel &storage, const StorageBridge &bridge, Operation *op,
     StringRef path, Value epoch, FModuleOp owner,
     const DenseMap<Value, Value> &values, ImplicitLocOpBuilder &builder) {
   Value overflowSink;
@@ -660,7 +661,7 @@ LogicalResult StorageComposition::composeQuery(
 }
 
 LogicalResult StorageComposition::compose(const StorageModel &storage,
-                                          ArrayRef<IntentionBridge> bridges,
+                                          ArrayRef<StorageBridge> bridges,
                                           bool batchReads) {
   auto declaration = storage.operation;
   auto path = intention::getStorageOwnerPath(declaration);
@@ -731,9 +732,9 @@ LogicalResult StorageComposition::compose(const StorageModel &storage,
   return success();
 }
 
-LogicalResult circt::ExportCpp::composeIntention(
+LogicalResult circt::intention::composeStorageContracts(
     ModuleOp design, ArrayRef<StorageModel> models,
-    ArrayRef<std::vector<IntentionBridge>> interfaces, bool batchReads) {
+    ArrayRef<std::vector<StorageBridge>> interfaces, bool batchReads) {
   auto circuits = design.getOps<CircuitOp>();
   if (!llvm::hasSingleElement(circuits))
     return design.emitError("Storage composition requires one FIRRTL circuit");

@@ -19,8 +19,8 @@ circt::intention::compileIntention(ModuleOp module, StringRef sourceDirectory,
                                    IntentionCompiler compile,
                                    IntentionImporter import, ModuleOp design,
                                    bool batchReads) {
-  return ExportCpp::compileCppStorage(module, sourceDirectory, compile, import,
-                                      design, batchReads);
+  return compileStorageContracts(module, sourceDirectory, compile, import,
+                                 design, batchReads);
 }
 
 LogicalResult circt::intention::exportIntention(ModuleOp module,
@@ -28,26 +28,26 @@ LogicalResult circt::intention::exportIntention(ModuleOp module,
                                                 StringRef sourceDirectory,
                                                 IntentionCompiler compile,
                                                 IntentionImporter import) {
-  return ExportCpp::exportCppStorage(module, directory, sourceDirectory,
-                                     compile, import);
+  return exportStorageContracts(module, directory, sourceDirectory, compile,
+                                import);
 }
 
 LogicalResult circt::intention::exportStorageLayout(ModuleOp module,
                                                     raw_ostream &os) {
-  return ExportCpp::exportCppLayout(module, os);
+  return exportStorageLayoutImpl(module, os);
 }
 
 LogicalResult circt::intention::prepareStorageEntry(ModuleOp module) {
-  return ExportCpp::prepareCppEntry(module);
+  return prepareStorageEntryImpl(module);
 }
 
 LogicalResult circt::intention::exportStorageCallback(ModuleOp module,
                                                       raw_ostream &os) {
-  return ExportCpp::exportStorageCallbackImpl(module, os);
+  return exportStorageCallbackImpl(module, os);
 }
 
 LogicalResult circt::intention::exportStoragePredicate(ModuleOp module,
                                                        raw_ostream &os,
                                                        bool disableFilter) {
-  return ExportCpp::exportCppPredicate(module, os, disableFilter);
+  return exportStoragePredicateImpl(module, os, disableFilter);
 }

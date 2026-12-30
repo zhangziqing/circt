@@ -27,24 +27,7 @@
 #include <string>
 #include <vector>
 
-namespace circt::ExportCpp {
-
-using intention::CapturedFunction;
-using intention::expandWidePorts;
-using intention::formatCppDpiArguments;
-using intention::formatCppWideAliases;
-using intention::formatSvDpiArguments;
-using intention::formatSvDpiValues;
-using intention::IntentionArtifacts;
-using intention::IntentionCompileKind;
-using intention::IntentionCompiler;
-using intention::IntentionImporter;
-using intention::IntentionPort;
-using intention::IntentionResultField;
-using intention::IntentionResultPacking;
-using intention::isEquivalentCapturedFunction;
-using intention::readCapturedFunction;
-using intention::resolveIntentionBodies;
+namespace circt::intention {
 
 struct EntryField {
   std::string path;
@@ -69,7 +52,7 @@ struct EntryLayout {
 };
 
 /// Recover the logical schema preserved across aggregate lowering.
-mlir::FailureOr<EntryLayout> getCppEntry(mlir::ModuleOp module);
+mlir::FailureOr<EntryLayout> getStorageEntry(mlir::ModuleOp module);
 
 /// Return a verified Storage logical field member by path.
 EntryField storageMember(const EntryLayout &shape, llvm::StringRef path);
@@ -110,7 +93,7 @@ struct StorageModel {
   StorageModel(const StorageModel &) = delete;
   StorageModel &operator=(const StorageModel &) = delete;
 
-  intention::StorageOp operation;
+  StorageOp operation;
   uint64_t id = 0;
   unsigned entries = 0;
   bool initialized = false;
@@ -148,7 +131,7 @@ struct FieldAccess {
   bool uncertain = false;
 };
 
-struct IntentionAnalysis {
+struct StorageAnalysis {
   EntryLayout entry;
   std::string name;
   llvm::SmallVector<FieldAccess> accesses;
@@ -166,15 +149,14 @@ struct PhysicalLayout {
   llvm::SmallVector<unsigned> groupOf, shifts;
 };
 
-int64_t intentionCost(llvm::ArrayRef<unsigned> group,
-                      const IntentionAnalysis &analysis);
-mlir::FailureOr<IntentionAnalysis> analyzeIntention(mlir::ModuleOp module);
-mlir::FailureOr<IntentionAnalysis>
-analyzeIntention(const StorageModel &storage);
-PhysicalLayout planPhysicalLayout(const IntentionAnalysis &analysis);
+int64_t storageGroupCost(llvm::ArrayRef<unsigned> group,
+                         const StorageAnalysis &analysis);
+mlir::FailureOr<StorageAnalysis> analyzeStorage(mlir::ModuleOp module);
+mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageModel &storage);
+PhysicalLayout planStoragePhysicalLayout(const StorageAnalysis &analysis);
 
 /// Logical and DPI-C ABI description for a Storage SystemVerilog bridge.
-struct IntentionBridge {
+struct StorageBridge {
   std::string kind, name, symbol;
   IntentionResultPacking packing;
   std::vector<IntentionPort> arguments;
@@ -190,15 +172,16 @@ struct IntentionBridge {
   std::vector<IntentionPort> getModulePorts() const;
 };
 
-std::string emitIntentionBridge(const IntentionBridge &bridge,
+std::string emitStorageBridgeSV(const StorageBridge &bridge,
                                 llvm::StringRef name);
-llvm::Expected<IntentionBridge> readIntentionBridge(intention::BridgeOp request);
-llvm::Expected<std::vector<IntentionBridge>>
-prepareIntentionInterfaces(const StorageModel &storage);
+llvm::Expected<StorageBridge> readStorageBridge(BridgeOp request);
+llvm::Expected<std::vector<StorageBridge>>
+prepareStorageInterfaces(const StorageModel &storage);
 mlir::LogicalResult
-composeIntention(mlir::ModuleOp design, llvm::ArrayRef<StorageModel> models,
-                 llvm::ArrayRef<std::vector<IntentionBridge>> interfaces,
-                 bool batchReads);
+composeStorageContracts(mlir::ModuleOp design,
+                        llvm::ArrayRef<StorageModel> models,
+                        llvm::ArrayRef<std::vector<StorageBridge>> interfaces,
+                        bool batchReads);
 
 mlir::LogicalResult emitStorageColumnsFunction(mlir::ModuleOp module,
                                                const EntryLayout &entry,
@@ -207,35 +190,32 @@ mlir::LogicalResult emitStorageLayout(const EntryLayout &entry,
                                       llvm::StringRef name,
                                       const PhysicalLayout &layout,
                                       llvm::raw_ostream &os);
-std::string intentionQueryCpp(const StorageModel &storage,
-                              const StorageOperation &operation,
-                              const IntentionBridge &bridge);
-std::string
-intentionExecutionCpp(llvm::ArrayRef<StorageModel> models,
-                      llvm::ArrayRef<std::vector<IntentionBridge>> interfaces);
-void emitIntentionRuntime(llvm::raw_ostream &os);
-std::string intentionFunctionBindings(
+std::string emitStorageExecutionCpp(
+    llvm::ArrayRef<StorageModel> models,
+    llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
+void emitStorageRuntime(llvm::raw_ostream &os);
+std::string emitStorageFunctionBindings(
     const std::map<uint64_t, const CapturedFunction *> &functions,
     const std::set<uint64_t> &predicates);
 
 llvm::Expected<IntentionArtifacts>
-compileCppStorage(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
-                  IntentionCompiler compile, IntentionImporter import,
-                  mlir::ModuleOp design = {}, bool batchReads = false);
-mlir::LogicalResult exportCppStorage(mlir::ModuleOp module,
-                                     llvm::StringRef directory,
-                                     llvm::StringRef sourceDirectory,
-                                     IntentionCompiler compile,
-                                     IntentionImporter import);
-mlir::LogicalResult exportCppLayout(mlir::ModuleOp module,
-                                    llvm::raw_ostream &os);
-mlir::LogicalResult prepareCppEntry(mlir::ModuleOp module);
+compileStorageContracts(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
+                        IntentionCompiler compile, IntentionImporter import,
+                        mlir::ModuleOp design = {}, bool batchReads = false);
+mlir::LogicalResult exportStorageContracts(mlir::ModuleOp module,
+                                           llvm::StringRef directory,
+                                           llvm::StringRef sourceDirectory,
+                                           IntentionCompiler compile,
+                                           IntentionImporter import);
+mlir::LogicalResult exportStorageLayoutImpl(mlir::ModuleOp module,
+                                            llvm::raw_ostream &os);
+mlir::LogicalResult prepareStorageEntryImpl(mlir::ModuleOp module);
 mlir::LogicalResult exportStorageCallbackImpl(mlir::ModuleOp module,
                                               llvm::raw_ostream &os);
-mlir::LogicalResult exportCppPredicate(mlir::ModuleOp module,
-                                       llvm::raw_ostream &os,
-                                       bool disableFilter = false);
+mlir::LogicalResult exportStoragePredicateImpl(mlir::ModuleOp module,
+                                               llvm::raw_ostream &os,
+                                               bool disableFilter = false);
 
-} // namespace circt::ExportCpp
+} // namespace circt::intention
 
 #endif // CIRCT_INTENTION_STORAGE_STORAGEINTERNALS_H
