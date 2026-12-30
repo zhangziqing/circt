@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#include "CallbackEmitter.h"
-#include "CppSupport.h"
 #include "Emitter.h"
 #include "IntentionAnalysis.h"
 #include "IntentionIR.h"
@@ -29,13 +27,14 @@ readIntentionBridge(intention::BridgeOp request);
 static Expected<std::vector<IntentionBridge>>
 prepareIntentionInterfaces(const IntentionIR &storage);
 
-LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
+LogicalResult ExportCpp::exportStorageCallbackImpl(ModuleOp module,
+                                                   raw_ostream &os) {
   auto entry = getCppEntry(module);
   if (failed(entry))
     return failure();
   std::string generatedCode;
   raw_string_ostream generatedOS(generatedCode);
-  if (failed(emitCallbackFunction(module, generatedOS)))
+  if (failed(ExportCpp::exportCpp(module, generatedOS)))
     return failure();
   if (!entry->fields.empty() &&
       failed(emitStorageColumnsFunction(module, *entry, generatedOS)))
@@ -172,6 +171,12 @@ Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
     module.print(stream, OpPrintingFlags().enableDebugInfo());
   }
   return files;
+}
+
+LogicalResult
+circt::intention::writeIntentionArtifacts(ModuleOp module, StringRef directory,
+                                          const IntentionArtifacts &files) {
+  return ExportCpp::writeCppStorage(module, directory, files);
 }
 
 LogicalResult

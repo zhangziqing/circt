@@ -4,6 +4,7 @@
 
 #include "Entry.h"
 #include "circt/Dialect/Intention/IntentionOps.h"
+#include "circt/Intention/Compiler.h"
 #include "circt/Target/ExportCpp.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -12,6 +13,10 @@
 #include <vector>
 
 namespace circt::ExportCpp {
+using intention::IntentionArtifacts;
+using intention::IntentionCompileKind;
+using intention::IntentionCompiler;
+using intention::IntentionImporter;
 struct IntentionFunction {
   uint64_t id = 0;
   std::string module;

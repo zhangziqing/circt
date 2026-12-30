@@ -6,7 +6,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "CallbackEmitter.h"
 #include "Emitter.h"
 #include "Entry.h"
 #include "IntentionAnalysis.h"
@@ -91,7 +90,7 @@ LogicalResult ExportCpp::emitStorageColumnsFunction(ModuleOp module,
   if (entry.fields.empty() || !argType || entry.width != argType.getWidth())
     return module.emitError("column emission requires a complete Entry layout");
   StorageColumnsHook hook(entry);
-  return emitCallbackFunction(*function, os, &hook);
+  return ExportCpp::exportCpp(*function, os, &hook);
 }
 
 static std::string memberName(StringRef name) {
@@ -332,7 +331,7 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
   pm.addPass(createCSEPass());
   if (failed(pm.run(*copy)))
     return failure();
-  if (failed(emitCallbackFunction(*copy, os)))
+  if (failed(ExportCpp::exportCpp(*copy, os)))
     return failure();
   return entry ? emitStorageColumnsFunction(*copy, *entry, os) : success();
 }
@@ -349,7 +348,7 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module, raw_ostream &os,
   // Validate the complete function, including logic removed by factorization.
   std::string original;
   raw_string_ostream originalOS(original);
-  if (failed(emitCallbackFunction(module, originalOS)))
+  if (failed(ExportCpp::exportCpp(module, originalOS)))
     return failure();
   if (failed(emitStorageColumnsFunction(module, *entry, originalOS)))
     return failure();
@@ -667,7 +666,7 @@ std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
 void circt::ExportCpp::emitIntentionRuntime(llvm::raw_ostream &os) {
   emitBitsRuntime(os);
   static constexpr const char runtime[] =
-#include "IntentionRuntime.inc"
+#include "StorageRuntime.inc"
       ;
   os << runtime;
 }

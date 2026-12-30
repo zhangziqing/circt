@@ -7,6 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Emitter.h"
 #include "Entry.h"
 #include "IntentionIR.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"

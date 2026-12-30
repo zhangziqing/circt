@@ -25,6 +25,8 @@
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/HW/HWPasses.h"
 #include "circt/Dialect/Intention/IntentionDialect.h"
+#include "circt/Intention/Artifacts.h"
+#include "circt/Intention/Compiler.h"
 #include "circt/Dialect/LTL/LTLDialect.h"
 #include "circt/Dialect/OM/OMDialect.h"
 #include "circt/Dialect/OM/OMOps.h"
@@ -395,11 +397,12 @@ importIntentionCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
 }
 static Expected<std::string>
 compileIntentionCircuit(ModuleOp module, firtool::FirtoolOptions &options,
-                        TimingScope &ts, ExportCpp::IntentionCompileKind kind) {
+                        TimingScope &ts,
+                        intention::IntentionCompileKind kind) {
   auto &context = *module.getContext();
   std::string result;
   raw_string_ostream os(result);
-  if (failed(ExportCpp::prepareCppEntry(module)))
+  if (failed(intention::prepareStorageEntry(module)))
     return createStringError(inconvertibleErrorCode(),
                              "invalid Storage callback Entry");
   PassManager pm(&context);
@@ -410,9 +413,9 @@ compileIntentionCircuit(ModuleOp module, firtool::FirtoolOptions &options,
     return createStringError(inconvertibleErrorCode(),
                              "Storage callback lowering failed");
   auto emitted =
-      kind == ExportCpp::IntentionCompileKind::Predicate
-          ? ExportCpp::exportCppPredicate(module, os, cppDisableFilter)
-          : ExportCpp::exportCpp(module, os);
+      kind == intention::IntentionCompileKind::Predicate
+          ? intention::exportStoragePredicate(module, os, cppDisableFilter)
+          : intention::exportStorageCallback(module, os);
   if (failed(emitted))
     return createStringError(inconvertibleErrorCode(),
                              "Storage callback emission failed");
@@ -434,9 +437,9 @@ static LogicalResult processBuffer(
     auto module = parseSourceFile<ModuleOp>(sourceMgr, &context);
     if (!module)
       return failure();
-    return ExportCpp::exportCppStorage(
+    return intention::exportIntention(
         *module, cppIntentionDirectory, sys::path::parent_path(inputFilename),
-        [&](ModuleOp callback, ExportCpp::IntentionCompileKind kind) {
+        [&](ModuleOp callback, intention::IntentionCompileKind kind) {
           return compileIntentionCircuit(callback, firtoolOptions, ts, kind);
         },
         [&](StringRef input) {
@@ -494,14 +497,14 @@ static LogicalResult processBuffer(
   if (!module)
     return failure();
 
-  std::optional<ExportCpp::IntentionArtifacts> intentionArtifacts;
+  std::optional<intention::IntentionArtifacts> intentionArtifacts;
   if (!intentionInput.empty()) {
     auto contracts = parseSourceFile<ModuleOp>(intentionInput, &context);
     if (!contracts)
       return failure();
-    auto artifacts = ExportCpp::compileCppStorage(
+    auto artifacts = intention::compileIntention(
         *contracts, sys::path::parent_path(intentionInput),
-        [&](ModuleOp callback, ExportCpp::IntentionCompileKind kind) {
+        [&](ModuleOp callback, intention::IntentionCompileKind kind) {
           return compileIntentionCircuit(callback, firtoolOptions, ts, kind);
         },
         [&](StringRef input) {
@@ -517,10 +520,11 @@ static LogicalResult processBuffer(
     if (outputFormat != OutputCpp || cppPredicate || cppDisableFilter)
       return module->emitError(
           "C++ storage layout requires --emit-cpp without predicate options");
-    return ExportCpp::exportCppLayout(*module, (*outputFile)->os());
+    return intention::exportStorageLayout(*module, (*outputFile)->os());
   }
 
-  if (outputFormat == OutputCpp && failed(ExportCpp::prepareCppEntry(*module)))
+  if (outputFormat == OutputCpp &&
+      failed(intention::prepareStorageEntry(*module)))
     return failure();
 
   if (verbosePassExecutions) {
@@ -615,15 +619,19 @@ static LogicalResult processBuffer(
     return failure();
 
   if (intentionArtifacts &&
-      failed(ExportCpp::writeCppStorage(*module, intentionCppDirectory,
-                                        *intentionArtifacts)))
+      failed(intention::writeIntentionArtifacts(*module, intentionCppDirectory,
+                                                *intentionArtifacts)))
     return failure();
 
   if (outputFormat == OutputCpp) {
     auto outputTimer = ts.nest("Emit C++");
     if (cppPredicate) {
-      if (failed(ExportCpp::exportCppPredicate(*module, (*outputFile)->os(),
-                                               cppDisableFilter)))
+      if (failed(intention::exportStoragePredicate(*module, (*outputFile)->os(),
+                                                   cppDisableFilter)))
+        return failure();
+    } else if ((*module)->hasAttr("cpp.entry_type")) {
+      if (failed(
+              intention::exportStorageCallback(*module, (*outputFile)->os())))
         return failure();
     } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {
       return failure();

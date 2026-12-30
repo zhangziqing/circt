@@ -77,5 +77,26 @@ mlir::LogicalResult emitStorageLayout(const EntryLayout &entry,
                                       llvm::StringRef name,
                                       const PhysicalLayout &layout,
                                       llvm::raw_ostream &os);
+
+llvm::Expected<IntentionArtifacts>
+compileCppStorage(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
+                  IntentionCompiler compile, IntentionImporter import,
+                  mlir::ModuleOp design = {}, bool batchReads = false);
+mlir::LogicalResult writeCppStorage(mlir::ModuleOp module,
+                                    llvm::StringRef directory,
+                                    const IntentionArtifacts &files);
+mlir::LogicalResult exportCppStorage(mlir::ModuleOp module,
+                                     llvm::StringRef directory,
+                                     llvm::StringRef sourceDirectory,
+                                     IntentionCompiler compile,
+                                     IntentionImporter import);
+mlir::LogicalResult exportCppLayout(mlir::ModuleOp module,
+                                    llvm::raw_ostream &os);
+mlir::LogicalResult prepareCppEntry(mlir::ModuleOp module);
+mlir::LogicalResult exportStorageCallbackImpl(mlir::ModuleOp module,
+                                              llvm::raw_ostream &os);
+mlir::LogicalResult exportCppPredicate(mlir::ModuleOp module,
+                                       llvm::raw_ostream &os,
+                                       bool disableFilter = false);
 } // namespace circt::ExportCpp
 #endif

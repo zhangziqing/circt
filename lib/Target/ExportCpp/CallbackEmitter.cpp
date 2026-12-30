@@ -1,5 +1,4 @@
-//===- CppEmitter.cpp - C++ function emission
-//-------------------------===//
+//===- CallbackEmitter.cpp - Pure HW/Comb to C++17 emitter ----------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -9,18 +8,11 @@
 
 #include "CallbackEmitter.h"
 #include "CppSupport.h"
-#include "Emitter.h"
-#include "Entry.h"
-#include "IntentionAnalysis.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
-#include "mlir/Pass/PassManager.h"
-#include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -29,8 +21,6 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/KnownBits.h"
 #include "llvm/Support/raw_ostream.h"
-#include <optional>
-#include <set>
 #include <string>
 
 using namespace circt;
@@ -674,32 +664,12 @@ LogicalResult ExportCpp::emitCallbackFunction(ModuleOp module, raw_ostream &os,
   return emitCallbackFunction(*function, os, arg0Hook);
 }
 
-std::string
-circt::ExportCpp::intentionCppArguments(ArrayRef<IntentionPort> ports) {
-  std::string result;
-  for (auto &port : ports) {
-    if (!result.empty())
-      result += ", ";
-    result += std::string(port.width == 1 ? "svBit " : "unsigned long long ") +
-              (port.output ? "*" : "") + port.name;
-  }
-  return result;
+LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os,
+                                   const CallbackArg0Hook *arg0Hook) {
+  return emitCallbackFunction(module, os, arg0Hook);
 }
-std::string
-circt::ExportCpp::intentionCppAliases(ArrayRef<IntentionPort> ports,
-                                      ArrayRef<IntentionPort> arguments) {
-  std::string result;
-  for (auto &port : ports)
-    if (port.width > 64) {
-      std::vector<std::string> names;
-      for (auto &argument : arguments)
-        if (argument.source == port.name)
-          names.push_back(argument.name);
-      result += "  const auto " + port.name + " = intention::Bits<" +
-                std::to_string(port.width) +
-                ">::from_words(std::array<std::uint64_t, " +
-                std::to_string(names.size()) + ">{{" + llvm::join(names, ", ") +
-                "}});\n";
-    }
-  return result;
+
+LogicalResult ExportCpp::exportCpp(hw::HWModuleOp module, raw_ostream &os,
+                                   const CallbackArg0Hook *arg0Hook) {
+  return emitCallbackFunction(module, os, arg0Hook);
 }
