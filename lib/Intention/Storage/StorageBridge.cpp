@@ -388,57 +388,60 @@ circt::ExportCpp::readIntentionBridge(intention::BridgeOp request) {
 }
 
 static std::vector<IntentionPort>
-storageCyclePorts(const IntentionIR &storage) {
+storageCyclePorts(const StorageModel &storage) {
   std::vector<IntentionPort> ports{{"reset", 1}};
   unsigned index = 0;
   for (const auto &op : storage.operations)
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
+    if (op.kind == StorageOpKind::Write ||
+        op.kind == StorageOpKind::WriteField) {
       auto suffix = std::to_string(index++);
       ports.push_back({"guard_" + suffix, 1});
-      ports.push_back({"index_" + suffix, storage.values.at(op.index).width});
-      ports.push_back({"value_" + suffix, storage.values.at(op.value).width});
+      ports.push_back({"index_" + suffix, storage.valueWidths.at(op.index)});
+      ports.push_back({"value_" + suffix, storage.valueWidths.at(op.value)});
     }
   for (const auto &op : storage.operations) {
     auto suffix = std::to_string(op.id);
-    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
-        op.kind == "CamWriteOp") {
+    if (op.kind == StorageOpKind::Update ||
+        op.kind == StorageOpKind::UpdateField ||
+        op.kind == StorageOpKind::CamWrite) {
       ports.push_back({"function_guard_" + suffix, 1});
       for (unsigned i = 0; i < op.parameters.size(); ++i)
         ports.push_back(
             {"function_parameter_" + suffix + "_" + std::to_string(i),
-             storage.values.at(op.parameters[i]).width});
-      if (op.kind == "CamWriteOp")
+             storage.valueWidths.at(op.parameters[i])});
+      if (op.kind == StorageOpKind::CamWrite)
         ports.push_back(
-            {"function_value_" + suffix, storage.values.at(op.value).width});
+            {"function_value_" + suffix, storage.valueWidths.at(op.value)});
     }
   }
   return orderCyclePorts(std::move(ports));
 }
 
 llvm::Expected<std::vector<IntentionBridge>>
-circt::ExportCpp::prepareIntentionInterfaces(const IntentionIR &storage) {
+circt::ExportCpp::prepareIntentionInterfaces(const StorageModel &storage) {
   std::vector<IntentionBridge> requests;
   std::vector<int64_t> reads;
   for (const auto &op : storage.operations) {
     IntentionBridge bridge;
     bridge.storage = storage.id;
     bridge.op = op.id;
-    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp") {
+    if (op.kind == StorageOpKind::Read || op.kind == StorageOpKind::ReadField) {
       if (reads.size() == unsigned(std::numeric_limits<int>::max()))
         return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                        "Storage read batch count overflow");
-      bridge.kind = op.kind == "ReadOp" ? "read" : "read_field";
-      bridge.width = intentionMember(storage.entry, op.path).width;
+      bridge.kind = op.kind == StorageOpKind::Read ? "read" : "read_field";
+      bridge.width = storageMember(storage.entry, op.path).width;
       reads.push_back(bridge.width);
-    } else if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
-               op.kind == "CamQueryOp") {
+    } else if (op.kind == StorageOpKind::Foreach ||
+               op.kind == StorageOpKind::ForeachField ||
+               op.kind == StorageOpKind::CamQuery) {
       bridge.kind = "query";
       bridge.function = op.function;
       bridge.overflow = op.query == "ReadMatches";
       for (auto id : op.parameters)
-        bridge.parameters.push_back(storage.values.at(id).width);
+        bridge.parameters.push_back(storage.valueWidths.at(id));
       for (auto id : op.results)
-        bridge.results.push_back(storage.values.at(id).width);
+        bridge.results.push_back(storage.valueWidths.at(id));
     } else
       continue;
     requests.push_back(std::move(bridge));
@@ -460,11 +463,12 @@ circt::ExportCpp::prepareIntentionInterfaces(const IntentionIR &storage) {
     cycle.guards.push_back("reset");
   unsigned write = 0;
   for (const auto &op : storage.operations)
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp")
+    if (op.kind == StorageOpKind::Write || op.kind == StorageOpKind::WriteField)
       cycle.guards.push_back("guard_" + std::to_string(write++));
   for (const auto &op : storage.operations)
-    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
-        op.kind == "CamWriteOp")
+    if (op.kind == StorageOpKind::Update ||
+        op.kind == StorageOpKind::UpdateField ||
+        op.kind == StorageOpKind::CamWrite)
       cycle.guards.push_back("function_guard_" + std::to_string(op.id));
   requests.push_back(std::move(cycle));
   for (auto &bridge : requests) {
@@ -484,7 +488,7 @@ class StorageComposition {
 public:
   explicit StorageComposition(CircuitOp circuit);
 
-  LogicalResult compose(const IntentionIR &storage,
+  LogicalResult compose(const StorageModel &storage,
                         ArrayRef<IntentionBridge> bridges, bool batchReads);
 
 private:
@@ -492,7 +496,7 @@ private:
                                            const llvm::StringMap<Value> &inputs,
                                            FModuleOp owner,
                                            ImplicitLocOpBuilder &builder);
-  Value composeCycle(const IntentionIR &storage, const IntentionBridge &bridge,
+  Value composeCycle(const StorageModel &storage, const IntentionBridge &bridge,
                      Value clock, Value reset, FModuleOp owner,
                      const DenseMap<Value, Value> &values,
                      ImplicitLocOpBuilder &builder);
@@ -501,7 +505,7 @@ private:
                              FModuleOp owner,
                              const DenseMap<Value, Value> &values,
                              ImplicitLocOpBuilder &builder);
-  LogicalResult composeQuery(const IntentionIR &storage,
+  LogicalResult composeQuery(const StorageModel &storage,
                              const IntentionBridge &bridge, Operation *op,
                              StringRef path, Value epoch, FModuleOp owner,
                              const DenseMap<Value, Value> &values,
@@ -539,7 +543,7 @@ llvm::StringMap<Value> StorageComposition::instantiateBridge(
       bridge.getModulePorts(), inputs, owner, builder);
 }
 
-Value StorageComposition::composeCycle(const IntentionIR &storage,
+Value StorageComposition::composeCycle(const StorageModel &storage,
                                        const IntentionBridge &bridge,
                                        Value clock, Value reset,
                                        FModuleOp owner,
@@ -600,7 +604,7 @@ LogicalResult StorageComposition::composeReads(
 }
 
 LogicalResult StorageComposition::composeQuery(
-    const IntentionIR &storage, const IntentionBridge &bridge, Operation *op,
+    const StorageModel &storage, const IntentionBridge &bridge, Operation *op,
     StringRef path, Value epoch, FModuleOp owner,
     const DenseMap<Value, Value> &values, ImplicitLocOpBuilder &builder) {
   Value overflowSink;
@@ -649,7 +653,7 @@ LogicalResult StorageComposition::composeQuery(
   return success();
 }
 
-LogicalResult StorageComposition::compose(const IntentionIR &storage,
+LogicalResult StorageComposition::compose(const StorageModel &storage,
                                           ArrayRef<IntentionBridge> bridges,
                                           bool batchReads) {
   auto declaration = storage.operation;
@@ -722,7 +726,7 @@ LogicalResult StorageComposition::compose(const IntentionIR &storage,
 }
 
 LogicalResult circt::ExportCpp::composeIntention(
-    ModuleOp design, ArrayRef<IntentionIR> models,
+    ModuleOp design, ArrayRef<StorageModel> models,
     ArrayRef<std::vector<IntentionBridge>> interfaces, bool batchReads) {
   auto circuits = design.getOps<CircuitOp>();
   if (!llvm::hasSingleElement(circuits))

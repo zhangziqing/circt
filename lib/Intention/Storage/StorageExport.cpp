@@ -50,22 +50,23 @@ LogicalResult ExportCpp::exportCppLayout(ModuleOp module,
                            planPhysicalLayout(*analysis), os);
 }
 
-static Expected<std::map<std::string, std::string>>
-compileIntentionIR(ArrayRef<IntentionIR> models, IntentionCompiler compile,
-                   ModuleOp design, bool batchReads) {
-  std::map<std::string, std::string> files;
+static Expected<IntentionArtifacts>
+compileStorageModels(ArrayRef<StorageModel> models, IntentionCompiler compile,
+                     ModuleOp design, bool batchReads) {
+  IntentionArtifacts files;
   std::map<uint64_t, const CapturedFunction *> functions;
   std::set<uint64_t> predicates;
   std::vector<std::vector<IntentionBridge>> interfaces;
-  for (auto &s : models) {
+  for (const auto &s : models) {
     auto prepared = prepareIntentionInterfaces(s);
     if (!prepared)
       return prepared.takeError();
-    for (auto &bridge : *prepared)
+    for (const auto &bridge : *prepared)
       files[bridge.name + ".sv"] = emitIntentionBridge(bridge, bridge.name);
     interfaces.push_back(std::move(*prepared));
-    for (auto &op : s.operations)
-      if (op.kind == "CamWriteOp" || op.kind == "CamQueryOp")
+    for (const auto &op : s.operations)
+      if (op.kind == StorageOpKind::CamWrite ||
+          op.kind == StorageOpKind::CamQuery)
         predicates.insert(op.function);
     for (auto &f : s.functions)
       functions.emplace(f.id, &f);
@@ -158,10 +159,10 @@ Expected<IntentionArtifacts> circt::ExportCpp::compileCppStorage(
     if (failed(resolveIntentionBodies(module, sourceDirectory, import)))
       return createStringError(inconvertibleErrorCode(),
                                "Storage callback import failed");
-    auto models = readIntentionIR(module);
+    auto models = readStorageModels(module);
     if (!models)
       return models.takeError();
-    auto compiled = compileIntentionIR(*models, compile, design, batchReads);
+    auto compiled = compileStorageModels(*models, compile, design, batchReads);
     if (!compiled)
       return compiled.takeError();
     files = std::move(*compiled);

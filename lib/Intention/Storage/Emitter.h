@@ -44,7 +44,7 @@ struct IntentionBridge {
 };
 
 mlir::LogicalResult
-composeIntention(mlir::ModuleOp design, llvm::ArrayRef<IntentionIR> models,
+composeIntention(mlir::ModuleOp design, llvm::ArrayRef<StorageModel> models,
                  llvm::ArrayRef<std::vector<IntentionBridge>> interfaces,
                  bool batchReads);
 
@@ -52,13 +52,13 @@ std::string emitIntentionBridge(const IntentionBridge &bridge,
                                 llvm::StringRef name);
 llvm::Expected<IntentionBridge> readIntentionBridge(intention::BridgeOp request);
 llvm::Expected<std::vector<IntentionBridge>>
-prepareIntentionInterfaces(const IntentionIR &storage);
+prepareIntentionInterfaces(const StorageModel &storage);
 
-std::string intentionQueryCpp(const IntentionIR &storage,
-                              const IntentionOperation &operation,
+std::string intentionQueryCpp(const StorageModel &storage,
+                              const StorageOperation &operation,
                               const IntentionBridge &bridge);
 std::string
-intentionExecutionCpp(llvm::ArrayRef<IntentionIR> models,
+intentionExecutionCpp(llvm::ArrayRef<StorageModel> models,
                       llvm::ArrayRef<std::vector<IntentionBridge>> interfaces);
 
 void emitIntentionRuntime(llvm::raw_ostream &os);

@@ -440,19 +440,19 @@ static std::string resetConstant(unsigned width, StringRef decimal) {
   return result + "}})";
 }
 
-static void emitReadFunctions(raw_ostream &os, const IntentionIR &s,
+static void emitReadFunctions(raw_ostream &os, const StorageModel &s,
                               ArrayRef<IntentionBridge> interfaces) {
-  std::vector<const IntentionOperation *> reads;
+  std::vector<const StorageOperation *> reads;
   for (const auto &op : s.operations)
-    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
+    if (op.kind == StorageOpKind::Read || op.kind == StorageOpKind::ReadField)
       reads.push_back(&op);
   if (reads.empty())
     return;
   auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
-  auto access = [&](const IntentionOperation &op, StringRef index) {
+  auto access = [&](const StorageOperation &op, StringRef index) {
     std::string method = "read";
-    if (op.kind == "ReadFieldOp") {
-      auto field = intentionMember(s.entry, op.path);
+    if (op.kind == StorageOpKind::ReadField) {
+      auto field = storageMember(s.entry, op.path);
       method = "readField<" + std::to_string(field.offset) + ", " +
                std::to_string(field.width) + ">";
     }
@@ -498,7 +498,7 @@ static void emitReadFunctions(raw_ostream &os, const IntentionIR &s,
   os << "}\n";
 }
 
-static void emitCycleFunction(raw_ostream &os, const IntentionIR &s,
+static void emitCycleFunction(raw_ostream &os, const StorageModel &s,
                               const IntentionBridge &bridge) {
   const auto &ports = bridge.ports;
   os << "extern \"C\" void " << bridge.symbol << "("
@@ -509,27 +509,29 @@ static void emitCycleFunction(raw_ostream &os, const IntentionIR &s,
      << "[epoch != 0];\n  next = current;\n";
   unsigned index = 0;
   for (const auto &op : s.operations) {
-    auto field = intentionMember(s.entry, op.path);
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
+    auto field = storageMember(s.entry, op.path);
+    if (op.kind == StorageOpKind::Write ||
+        op.kind == StorageOpKind::WriteField) {
       os << "  next.write<" << field.offset << ", " << field.width << ">(guard_"
          << index << " != 0, index_" << index << ", value_" << index << ");\n";
       ++index;
-    } else if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
-               op.kind == "CamWriteOp") {
+    } else if (op.kind == StorageOpKind::Update ||
+               op.kind == StorageOpKind::UpdateField ||
+               op.kind == StorageOpKind::CamWrite) {
       auto suffix = std::to_string(op.id);
       os << "  next.";
-      if (op.kind == "UpdateOp")
+      if (op.kind == StorageOpKind::Update)
         os << "update(current, ";
-      else if (op.kind == "UpdateFieldOp")
+      else if (op.kind == StorageOpKind::UpdateField)
         os << "updateField<" << field.offset << ", " << field.width
            << ">(current, ";
       else
         os << "camWrite<" << field.offset << ", " << field.width
            << ">(current, ";
       os << "function_guard_" << suffix << " != 0, ";
-      if (op.kind == "CamWriteOp")
+      if (op.kind == StorageOpKind::CamWrite)
         os << "function_value_" << suffix << ", ";
-      if (op.kind == "UpdateFieldOp")
+      if (op.kind == StorageOpKind::UpdateField)
         os << llvm::find_if(s.functions, [&](const auto &function) {
                 return function.id == op.function;
               })->module;
@@ -554,7 +556,7 @@ static void emitCycleFunction(raw_ostream &os, const IntentionIR &s,
 }
 
 std::string circt::ExportCpp::intentionExecutionCpp(
-    ArrayRef<IntentionIR> models,
+    ArrayRef<StorageModel> models,
     ArrayRef<std::vector<IntentionBridge>> interfaces) {
   std::string result;
   raw_string_ostream os(result);
@@ -578,8 +580,9 @@ std::string circt::ExportCpp::intentionExecutionCpp(
        << ";\n";
     emitReadFunctions(os, s, bridges);
     for (const auto &op : s.operations)
-      if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
-          op.kind == "CamQueryOp")
+      if (op.kind == StorageOpKind::Foreach ||
+          op.kind == StorageOpKind::ForeachField ||
+          op.kind == StorageOpKind::CamQuery)
         os << intentionQueryCpp(s, op, *llvm::find_if(bridges, [&](auto &b) {
                                   return b.kind == "query" &&
                                          b.op == int64_t(op.id);
@@ -589,8 +592,8 @@ std::string circt::ExportCpp::intentionExecutionCpp(
   return result;
 }
 
-std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
-                                                const IntentionOperation &op,
+std::string circt::ExportCpp::intentionQueryCpp(const StorageModel &s,
+                                                const StorageOperation &op,
                                                 const IntentionBridge &bridge) {
   const auto &widths = bridge.results;
   const auto &packing = bridge.packing;
@@ -628,8 +631,8 @@ std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
   auto current = "storage_" + std::to_string(s.id) + "[epoch != 0]";
   auto callback =
       "intention_function_" + std::to_string(op.function) + "_columns{}";
-  if (op.kind == "ForeachFieldOp") {
-    auto field = intentionMember(s.entry, op.path);
+  if (op.kind == StorageOpKind::ForeachField) {
+    auto field = storageMember(s.entry, op.path);
     const auto &function = *llvm::find_if(s.functions, [&](const auto &fn) {
       return fn.id == op.function;
     });
@@ -637,7 +640,7 @@ std::string circt::ExportCpp::intentionQueryCpp(const IntentionIR &s,
        << field.width << ">(" << function.module
        << ", [&](std::size_t, const auto &value) { append(value); }" << values
        << ");\n";
-  } else if (op.kind == "ForeachOp")
+  } else if (op.kind == StorageOpKind::Foreach)
     os << "  " << current << ".foreachInto(" << callback
        << ", [&](std::size_t, const auto &value) { append(value); }" << values
        << ");\n";

@@ -10,6 +10,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include <algorithm>
 #include <optional>
 
@@ -260,44 +261,49 @@ void PredicateAnalysis::collect(Value value) {
 }
 
 FailureOr<IntentionAnalysis>
-ExportCpp::analyzeIntention(const IntentionIR &storage) {
+ExportCpp::analyzeIntention(const StorageModel &storage) {
   IntentionAnalysis analysis;
   analysis.entry = storage.entry;
   analysis.name = "Storage_" + std::to_string(storage.id);
   analysis.accesses.resize(analysis.entry.fields.size());
   unsigned site = 0;
   auto mark = [&](StringRef path, bool write) {
-    auto field = intentionMember(storage.entry, path);
+    auto field = storageMember(storage.entry, path);
     unsigned at = site++;
     for (auto slice : analysis.entry.slices(field.offset, field.width)) {
       auto &access = analysis.accesses[slice.field];
       (write ? access.writes : access.reads).insert(at);
     }
   };
-  for (auto &op : storage.operations) {
-    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp")
+  for (const auto &op : storage.operations) {
+    if (op.kind == StorageOpKind::Read || op.kind == StorageOpKind::ReadField)
       mark(op.path, false);
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
-        op.kind == "CamWriteOp")
+    if (op.kind == StorageOpKind::Write ||
+        op.kind == StorageOpKind::WriteField ||
+        op.kind == StorageOpKind::CamWrite)
       mark(op.path, true);
-    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp")
+    if (op.kind == StorageOpKind::Update ||
+        op.kind == StorageOpKind::UpdateField)
       mark(op.path, true);
   }
-  for (auto &reset : storage.resets)
+  for (const auto &reset : storage.resets)
     mark(reset.field.path, true);
-  for (auto &function : storage.functions) {
+  for (const auto &function : storage.functions) {
     auto circuit = *(*function.ir).getOps<firrtl::CircuitOp>().begin();
     auto module = *circuit.getOps<firrtl::FModuleOp>().begin();
     std::set<unsigned> offsets;
-    for (auto &op : storage.operations) {
-      if (op.kind == "ReadOp" || op.kind == "ReadFieldOp" ||
-          op.kind == "WriteOp" || op.kind == "WriteFieldOp" ||
-          op.function != function.id)
+    for (const auto &op : storage.operations) {
+      if (op.kind == StorageOpKind::Read ||
+          op.kind == StorageOpKind::ReadField ||
+          op.kind == StorageOpKind::Write ||
+          op.kind == StorageOpKind::WriteField || op.function != function.id)
         continue;
-      auto field = intentionMember(
+      auto field = storageMember(
           storage.entry,
-          op.kind == "UpdateFieldOp" || op.kind == "ForeachFieldOp" ? op.path
-                                                                    : "");
+          op.kind == StorageOpKind::UpdateField ||
+                  op.kind == StorageOpKind::ForeachField
+              ? op.path
+              : "");
       offsets.insert(field.offset);
     }
     if (offsets.empty()) {
@@ -553,8 +559,8 @@ std::optional<EntryField> EntryLayout::member(llvm::StringRef path) const {
   return result;
 }
 
-EntryField circt::ExportCpp::intentionMember(const EntryLayout &shape,
-                                             StringRef path) {
+EntryField circt::ExportCpp::storageMember(const EntryLayout &shape,
+                                           StringRef path) {
   auto field = shape.member(path);
   assert(field && "validated Storage field");
   return *field;
@@ -587,12 +593,33 @@ static uint64_t valueIdentity(Value value) {
   return *id;
 }
 
-llvm::Expected<std::vector<IntentionIR>>
-ExportCpp::readIntentionIR(ModuleOp module) {
+static StorageOpKind classifyStorageOp(Operation &op) {
+  return llvm::TypeSwitch<Operation *, StorageOpKind>(&op)
+      .Case<intention::ReadOp>([](auto) { return StorageOpKind::Read; })
+      .Case<intention::ReadFieldOp>(
+          [](auto) { return StorageOpKind::ReadField; })
+      .Case<intention::WriteOp>([](auto) { return StorageOpKind::Write; })
+      .Case<intention::WriteFieldOp>(
+          [](auto) { return StorageOpKind::WriteField; })
+      .Case<intention::UpdateOp>([](auto) { return StorageOpKind::Update; })
+      .Case<intention::UpdateFieldOp>(
+          [](auto) { return StorageOpKind::UpdateField; })
+      .Case<intention::ForeachOp>([](auto) { return StorageOpKind::Foreach; })
+      .Case<intention::ForeachFieldOp>(
+          [](auto) { return StorageOpKind::ForeachField; })
+      .Case<intention::CamWriteOp>([](auto) { return StorageOpKind::CamWrite; })
+      .Case<intention::CamQueryOp>([](auto) { return StorageOpKind::CamQuery; })
+      .Default([](Operation *) -> StorageOpKind {
+        llvm_unreachable("verified Storage operation");
+      });
+}
+
+llvm::Expected<std::vector<StorageModel>>
+ExportCpp::readStorageModels(ModuleOp module) {
   if (failed(verify(module)))
     return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                    "invalid Intention IR");
-  std::vector<IntentionIR> models;
+  std::vector<StorageModel> models;
   llvm::DenseSet<uint64_t> ids;
   for (auto storage : module.getOps<intention::StorageOp>()) {
     if (!ids.insert(storage.getId()).second) {
@@ -600,7 +627,7 @@ ExportCpp::readIntentionIR(ModuleOp module) {
       return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                      "duplicate Storage identity");
     }
-    IntentionIR model;
+    StorageModel model;
     model.operation = storage;
     model.id = storage.getId();
     model.entries = storage.getEntries();
@@ -609,7 +636,7 @@ ExportCpp::readIntentionIR(ModuleOp module) {
     for (auto item : llvm::enumerate(storage.getInitial()))
       for (auto attr : cast<ArrayAttr>(item.value())) {
         auto field = cast<DictionaryAttr>(attr);
-        auto member = intentionMember(
+        auto member = storageMember(
             model.entry, formatFieldPath(field.getAs<ArrayAttr>("path")));
         llvm::SmallString<64> decimal;
         field.getAs<IntegerAttr>("value").getValue().toStringUnsigned(decimal);
@@ -627,34 +654,17 @@ ExportCpp::readIntentionIR(ModuleOp module) {
       if (isa<intention::FunctionOp>(op))
         continue;
       for (auto value : op.getResults())
-        model.values.emplace(valueIdentity(value),
-                             entryLayout(value.getType()));
+        model.valueWidths.emplace(
+            valueIdentity(value),
+            static_cast<unsigned>(
+                *intention::getLogicalBitWidth(value.getType())));
       if (isa<intention::SignalOp, intention::ConstantOp>(op))
         continue;
-      IntentionOperation operation;
+      StorageOperation operation;
       operation.id = op.getAttrOfType<IntegerAttr>("id").getInt();
+      operation.kind = classifyStorageOp(op);
       operation.path = formatFieldPath(intention::getStorageFieldPath(&op));
       auto operands = op.getOperands();
-      if (isa<intention::ReadOp>(op))
-        operation.kind = "ReadOp";
-      if (isa<intention::ReadFieldOp>(op))
-        operation.kind = "ReadFieldOp";
-      if (isa<intention::WriteOp>(op))
-        operation.kind = "WriteOp";
-      if (isa<intention::WriteFieldOp>(op))
-        operation.kind = "WriteFieldOp";
-      if (isa<intention::UpdateOp>(op))
-        operation.kind = "UpdateOp";
-      if (isa<intention::UpdateFieldOp>(op))
-        operation.kind = "UpdateFieldOp";
-      if (isa<intention::ForeachOp>(op))
-        operation.kind = "ForeachOp";
-      if (isa<intention::ForeachFieldOp>(op))
-        operation.kind = "ForeachFieldOp";
-      if (isa<intention::CamWriteOp>(op))
-        operation.kind = "CamWriteOp";
-      if (isa<intention::CamQueryOp>(op))
-        operation.kind = "CamQueryOp";
       if (isa<intention::WriteOp, intention::WriteFieldOp, intention::UpdateOp,
               intention::UpdateFieldOp, intention::CamWriteOp>(op)) {
         operation.guard = valueIdentity(operands.front());

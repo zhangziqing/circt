@@ -46,9 +46,10 @@ struct PhysicalLayout {
 };
 int64_t intentionCost(llvm::ArrayRef<unsigned> group,
                       const IntentionAnalysis &analysis);
-struct IntentionIR;
+struct StorageModel;
 mlir::FailureOr<IntentionAnalysis> analyzeIntention(mlir::ModuleOp module);
-mlir::FailureOr<IntentionAnalysis> analyzeIntention(const IntentionIR &storage);
+mlir::FailureOr<IntentionAnalysis>
+analyzeIntention(const StorageModel &storage);
 PhysicalLayout planPhysicalLayout(const IntentionAnalysis &analysis);
 } // namespace circt::ExportCpp
 #endif

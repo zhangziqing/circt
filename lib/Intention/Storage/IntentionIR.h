@@ -22,36 +22,51 @@ using intention::IntentionImporter;
 using intention::isEquivalentCapturedFunction;
 using intention::readCapturedFunction;
 using intention::resolveIntentionBodies;
-struct IntentionOperation {
+enum class StorageOpKind {
+  Read,
+  ReadField,
+  Write,
+  WriteField,
+  Update,
+  UpdateField,
+  Foreach,
+  ForeachField,
+  CamWrite,
+  CamQuery
+};
+struct StorageOperation {
   uint64_t id = 0, function = 0, guard = 0, index = 0, value = 0;
-  std::string kind, query, path;
+  StorageOpKind kind = StorageOpKind::Read;
+  std::string query, path;
   unsigned maxHits = 0;
   std::vector<uint64_t> parameters, results;
 };
-struct IntentionReset {
+struct StorageReset {
   unsigned index = 0;
   EntryField field;
   std::string value;
 };
-struct IntentionIR {
-  IntentionIR() = default;
-  IntentionIR(IntentionIR &&) = default;
-  IntentionIR &operator=(IntentionIR &&) = default;
-  IntentionIR(const IntentionIR &) = delete;
-  IntentionIR &operator=(const IntentionIR &) = delete;
+/// Derived Storage backend analysis/emitter view parsed from `StorageOp`.
+/// The MLIR dialect `intention.storage` remains the authoritative IR.
+struct StorageModel {
+  StorageModel() = default;
+  StorageModel(StorageModel &&) = default;
+  StorageModel &operator=(StorageModel &&) = default;
+  StorageModel(const StorageModel &) = delete;
+  StorageModel &operator=(const StorageModel &) = delete;
   intention::StorageOp operation;
   uint64_t id = 0;
   unsigned entries = 0;
   bool initialized = false;
   EntryLayout entry;
-  std::map<uint64_t, EntryLayout> values;
+  std::map<uint64_t, unsigned> valueWidths;
   std::vector<CapturedFunction> functions;
-  std::vector<IntentionOperation> operations;
-  std::vector<IntentionReset> resets;
+  std::vector<StorageOperation> operations;
+  std::vector<StorageReset> resets;
 };
 
-/// Derived emitter view; the dialect remains the authoritative contract.
-llvm::Expected<std::vector<IntentionIR>> readIntentionIR(mlir::ModuleOp module);
-EntryField intentionMember(const EntryLayout &shape, llvm::StringRef path);
+llvm::Expected<std::vector<StorageModel>>
+readStorageModels(mlir::ModuleOp module);
+EntryField storageMember(const EntryLayout &shape, llvm::StringRef path);
 } // namespace circt::ExportCpp
 #endif
