@@ -1,29 +1,29 @@
+//===- StorageExport.cpp - Storage compilation and export orchestration ---===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
 #include "Emitter.h"
 #include "IntentionAnalysis.h"
 #include "IntentionIR.h"
-#include "circt/Dialect/HW/HWOps.h"
 #include "circt/Target/ExportCpp.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Verifier.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/StringExtras.h"
-#include "llvm/ADT/StringSet.h"
-#include "llvm/Support/FileSystem.h"
-#include "llvm/Support/Path.h"
-#include "llvm/Support/ToolOutputFile.h"
-#include <limits>
+#include "llvm/ADT/SmallVector.h"
+#include <map>
 #include <set>
-#include <tuple>
+#include <string>
+#include <vector>
 
 using namespace circt;
 using namespace circt::ExportCpp;
 using namespace llvm;
 using namespace mlir;
-
-static Expected<std::vector<IntentionBridge>>
-prepareIntentionInterfaces(const IntentionIR &storage);
 
 LogicalResult ExportCpp::exportStorageCallbackImpl(ModuleOp module,
                                                    raw_ostream &os) {
@@ -182,95 +182,4 @@ LogicalResult circt::ExportCpp::exportCppStorage(ModuleOp module,
   if (!files)
     return module.emitError(toString(files.takeError()));
   return intention::writeIntentionArtifacts(module, directory, *files);
-}
-
-static std::vector<IntentionPort>
-intentionCyclePorts(const IntentionIR &storage) {
-  std::vector<IntentionPort> ports{{"reset", 1}};
-  unsigned index = 0;
-  for (auto &op : storage.operations)
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
-      auto suffix = std::to_string(index++);
-      ports.push_back({"guard_" + suffix, 1});
-      ports.push_back({"index_" + suffix, storage.values.at(op.index).width});
-      ports.push_back({"value_" + suffix, storage.values.at(op.value).width});
-    }
-  for (auto &op : storage.operations) {
-    auto suffix = std::to_string(op.id);
-    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
-        op.kind == "CamWriteOp")
-      ports.push_back({"function_guard_" + suffix, 1});
-    if (op.kind == "CamWriteOp" || op.kind == "UpdateOp" ||
-        op.kind == "UpdateFieldOp") {
-      for (unsigned i = 0; i < op.parameters.size(); ++i)
-        ports.push_back(
-            {"function_parameter_" + suffix + "_" + std::to_string(i),
-             storage.values.at(op.parameters[i]).width});
-      if (op.kind == "CamWriteOp")
-        ports.push_back(
-            {"function_value_" + suffix, storage.values.at(op.value).width});
-    }
-  }
-  return orderCyclePorts(std::move(ports));
-}
-
-static Expected<std::vector<IntentionBridge>>
-prepareIntentionInterfaces(const IntentionIR &storage) {
-  std::vector<IntentionBridge> requests;
-  std::vector<int64_t> reads;
-  for (auto &op : storage.operations) {
-    IntentionBridge bridge;
-    bridge.storage = storage.id;
-    bridge.op = op.id;
-    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp") {
-      if (reads.size() == unsigned(std::numeric_limits<int>::max()))
-        return createStringError(inconvertibleErrorCode(),
-                                 "Storage read batch count overflow");
-      bridge.kind = op.kind == "ReadOp" ? "read" : "read_field";
-      bridge.width = intentionMember(storage.entry, op.path).width;
-      reads.push_back(bridge.width);
-    } else if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
-               op.kind == "CamQueryOp") {
-      bridge.kind = "query";
-      bridge.function = op.function;
-      bridge.overflow = op.query == "ReadMatches";
-      for (auto id : op.parameters)
-        bridge.parameters.push_back(storage.values.at(id).width);
-      for (auto id : op.results)
-        bridge.results.push_back(storage.values.at(id).width);
-    } else
-      continue;
-    requests.push_back(std::move(bridge));
-  }
-  if (!reads.empty()) {
-    IntentionBridge bridge;
-    bridge.storage = storage.id;
-    bridge.kind = "batch";
-    bridge.count = reads.size();
-    bridge.width = storage.entry.width;
-    bridge.results = std::move(reads);
-    requests.push_back(std::move(bridge));
-  }
-  IntentionBridge cycle;
-  cycle.storage = storage.id;
-  cycle.kind = "cycle";
-  cycle.ports = intentionCyclePorts(storage);
-  if (storage.initialized)
-    cycle.guards.push_back("reset");
-  unsigned write = 0;
-  for (auto &op : storage.operations)
-    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp")
-      cycle.guards.push_back("guard_" + std::to_string(write++));
-  for (auto &op : storage.operations)
-    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
-        op.kind == "CamWriteOp")
-      cycle.guards.push_back("function_guard_" + std::to_string(op.id));
-  requests.push_back(std::move(cycle));
-  for (auto &bridge : requests) {
-    auto prepared = prepareIntentionBridge(std::move(bridge));
-    if (!prepared)
-      return prepared.takeError();
-    bridge = std::move(*prepared);
-  }
-  return requests;
 }

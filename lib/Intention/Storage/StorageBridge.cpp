@@ -167,8 +167,8 @@ static std::string storageSymbol(StringRef kind, uint64_t storage) {
 
 // Pin binding order is frontend metadata; positional DPI order is
 // backend-owned.
-std::vector<IntentionPort>
-circt::ExportCpp::orderCyclePorts(std::vector<IntentionPort> ports) {
+static std::vector<IntentionPort>
+orderCyclePorts(std::vector<IntentionPort> ports) {
   const auto number = [](StringRef text) {
     uint64_t value = 0;
     return text.getAsInteger(10, value) ? std::numeric_limits<uint64_t>::max()
@@ -240,8 +240,8 @@ static llvm::Error validateStorageBridgeRequest(IntentionBridge &bridge) {
   return llvm::Error::success();
 }
 
-llvm::Expected<IntentionBridge>
-circt::ExportCpp::prepareIntentionBridge(IntentionBridge bridge) {
+static llvm::Expected<IntentionBridge>
+prepareIntentionBridge(IntentionBridge bridge) {
   uint64_t total = 0;
   for (auto width : bridge.results)
     total += uint64_t(width) + 63;
@@ -385,6 +385,95 @@ circt::ExportCpp::readIntentionBridge(intention::BridgeOp request) {
   if (auto error = validateStorageBridgeRequest(bridge))
     return std::move(error);
   return prepareIntentionBridge(std::move(bridge));
+}
+
+static std::vector<IntentionPort>
+storageCyclePorts(const IntentionIR &storage) {
+  std::vector<IntentionPort> ports{{"reset", 1}};
+  unsigned index = 0;
+  for (const auto &op : storage.operations)
+    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp") {
+      auto suffix = std::to_string(index++);
+      ports.push_back({"guard_" + suffix, 1});
+      ports.push_back({"index_" + suffix, storage.values.at(op.index).width});
+      ports.push_back({"value_" + suffix, storage.values.at(op.value).width});
+    }
+  for (const auto &op : storage.operations) {
+    auto suffix = std::to_string(op.id);
+    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
+        op.kind == "CamWriteOp") {
+      ports.push_back({"function_guard_" + suffix, 1});
+      for (unsigned i = 0; i < op.parameters.size(); ++i)
+        ports.push_back(
+            {"function_parameter_" + suffix + "_" + std::to_string(i),
+             storage.values.at(op.parameters[i]).width});
+      if (op.kind == "CamWriteOp")
+        ports.push_back(
+            {"function_value_" + suffix, storage.values.at(op.value).width});
+    }
+  }
+  return orderCyclePorts(std::move(ports));
+}
+
+llvm::Expected<std::vector<IntentionBridge>>
+circt::ExportCpp::prepareIntentionInterfaces(const IntentionIR &storage) {
+  std::vector<IntentionBridge> requests;
+  std::vector<int64_t> reads;
+  for (const auto &op : storage.operations) {
+    IntentionBridge bridge;
+    bridge.storage = storage.id;
+    bridge.op = op.id;
+    if (op.kind == "ReadOp" || op.kind == "ReadFieldOp") {
+      if (reads.size() == unsigned(std::numeric_limits<int>::max()))
+        return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                       "Storage read batch count overflow");
+      bridge.kind = op.kind == "ReadOp" ? "read" : "read_field";
+      bridge.width = intentionMember(storage.entry, op.path).width;
+      reads.push_back(bridge.width);
+    } else if (op.kind == "ForeachOp" || op.kind == "ForeachFieldOp" ||
+               op.kind == "CamQueryOp") {
+      bridge.kind = "query";
+      bridge.function = op.function;
+      bridge.overflow = op.query == "ReadMatches";
+      for (auto id : op.parameters)
+        bridge.parameters.push_back(storage.values.at(id).width);
+      for (auto id : op.results)
+        bridge.results.push_back(storage.values.at(id).width);
+    } else
+      continue;
+    requests.push_back(std::move(bridge));
+  }
+  if (!reads.empty()) {
+    IntentionBridge bridge;
+    bridge.storage = storage.id;
+    bridge.kind = "batch";
+    bridge.count = reads.size();
+    bridge.width = storage.entry.width;
+    bridge.results = std::move(reads);
+    requests.push_back(std::move(bridge));
+  }
+  IntentionBridge cycle;
+  cycle.storage = storage.id;
+  cycle.kind = "cycle";
+  cycle.ports = storageCyclePorts(storage);
+  if (storage.initialized)
+    cycle.guards.push_back("reset");
+  unsigned write = 0;
+  for (const auto &op : storage.operations)
+    if (op.kind == "WriteOp" || op.kind == "WriteFieldOp")
+      cycle.guards.push_back("guard_" + std::to_string(write++));
+  for (const auto &op : storage.operations)
+    if (op.kind == "UpdateOp" || op.kind == "UpdateFieldOp" ||
+        op.kind == "CamWriteOp")
+      cycle.guards.push_back("function_guard_" + std::to_string(op.id));
+  requests.push_back(std::move(cycle));
+  for (auto &bridge : requests) {
+    auto prepared = prepareIntentionBridge(std::move(bridge));
+    if (!prepared)
+      return prepared.takeError();
+    bridge = std::move(*prepared);
+  }
+  return requests;
 }
 
 namespace {

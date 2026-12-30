@@ -4,8 +4,12 @@
 #include "IntentionIR.h"
 #include "circt/Dialect/FIRRTL/FIRRTLOps.h"
 #include "circt/Dialect/HW/HWOps.h"
+#include "circt/Dialect/Intention/StorageOps.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Verifier.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
 #include <algorithm>
 #include <optional>
 
@@ -554,4 +558,144 @@ EntryField circt::ExportCpp::intentionMember(const EntryLayout &shape,
   auto field = shape.member(path);
   assert(field && "validated Storage field");
   return *field;
+}
+
+static EntryLayout entryLayout(Type type) {
+  auto value = EntryLayout::get(type);
+  assert(succeeded(value) && "verified Intention logical type");
+  return std::move(*value);
+}
+
+static std::string formatFieldPath(ArrayAttr path) {
+  std::string result;
+  if (path)
+    for (auto step : path) {
+      if (auto name = dyn_cast<StringAttr>(step))
+        result += "." + name.getValue().str();
+      else
+        result +=
+            "[" +
+            std::to_string(cast<IntegerAttr>(step).getValue().getZExtValue()) +
+            "]";
+    }
+  return result;
+}
+
+static uint64_t valueIdentity(Value value) {
+  auto id = intention::getValueId(value);
+  assert(id && "verified Intention value identity");
+  return *id;
+}
+
+llvm::Expected<std::vector<IntentionIR>>
+ExportCpp::readIntentionIR(ModuleOp module) {
+  if (failed(verify(module)))
+    return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                   "invalid Intention IR");
+  std::vector<IntentionIR> models;
+  llvm::DenseSet<uint64_t> ids;
+  for (auto storage : module.getOps<intention::StorageOp>()) {
+    if (!ids.insert(storage.getId()).second) {
+      storage.emitOpError("duplicate Storage identity");
+      return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                     "duplicate Storage identity");
+    }
+    IntentionIR model;
+    model.operation = storage;
+    model.id = storage.getId();
+    model.entries = storage.getEntries();
+    model.initialized = storage.getInitialized();
+    model.entry = entryLayout(storage.getEntry());
+    for (auto item : llvm::enumerate(storage.getInitial()))
+      for (auto attr : cast<ArrayAttr>(item.value())) {
+        auto field = cast<DictionaryAttr>(attr);
+        auto member = intentionMember(
+            model.entry, formatFieldPath(field.getAs<ArrayAttr>("path")));
+        llvm::SmallString<64> decimal;
+        field.getAs<IntegerAttr>("value").getValue().toStringUnsigned(decimal);
+        model.resets.push_back(
+            {unsigned(item.index()), member, decimal.str().str()});
+      }
+    for (auto function :
+         storage.getBody().front().getOps<intention::FunctionOp>()) {
+      auto callback = readCapturedFunction(function);
+      if (!callback)
+        return callback.takeError();
+      model.functions.push_back(std::move(*callback));
+    }
+    for (auto &op : storage.getBody().front()) {
+      if (isa<intention::FunctionOp>(op))
+        continue;
+      for (auto value : op.getResults())
+        model.values.emplace(valueIdentity(value),
+                             entryLayout(value.getType()));
+      if (isa<intention::SignalOp, intention::ConstantOp>(op))
+        continue;
+      IntentionOperation operation;
+      operation.id = op.getAttrOfType<IntegerAttr>("id").getInt();
+      operation.path = formatFieldPath(intention::getStorageFieldPath(&op));
+      auto operands = op.getOperands();
+      if (isa<intention::ReadOp>(op))
+        operation.kind = "ReadOp";
+      if (isa<intention::ReadFieldOp>(op))
+        operation.kind = "ReadFieldOp";
+      if (isa<intention::WriteOp>(op))
+        operation.kind = "WriteOp";
+      if (isa<intention::WriteFieldOp>(op))
+        operation.kind = "WriteFieldOp";
+      if (isa<intention::UpdateOp>(op))
+        operation.kind = "UpdateOp";
+      if (isa<intention::UpdateFieldOp>(op))
+        operation.kind = "UpdateFieldOp";
+      if (isa<intention::ForeachOp>(op))
+        operation.kind = "ForeachOp";
+      if (isa<intention::ForeachFieldOp>(op))
+        operation.kind = "ForeachFieldOp";
+      if (isa<intention::CamWriteOp>(op))
+        operation.kind = "CamWriteOp";
+      if (isa<intention::CamQueryOp>(op))
+        operation.kind = "CamQueryOp";
+      if (isa<intention::WriteOp, intention::WriteFieldOp, intention::UpdateOp,
+              intention::UpdateFieldOp, intention::CamWriteOp>(op)) {
+        operation.guard = valueIdentity(operands.front());
+        operands = operands.drop_front();
+      }
+      if (intention::isStorageReadOp(&op) || intention::isStorageWriteOp(&op)) {
+        operation.index = valueIdentity(operands.front());
+        operands = operands.drop_front();
+      }
+      if (intention::isStorageWriteOp(&op) || isa<intention::CamWriteOp>(op)) {
+        operation.value = valueIdentity(operands.front());
+        operands = operands.drop_front();
+      }
+      if (auto callee = op.getAttrOfType<FlatSymbolRefAttr>("callee")) {
+        auto callback = intention::lookupStorageFunction(storage, callee);
+        operation.function = callback.getId();
+      }
+      if (auto query = dyn_cast<intention::CamQueryOp>(op)) {
+        operation.query = query.getQuery().str();
+        operation.maxHits = query.getMaxHits();
+        if (query.getHasEnable())
+          operands = operands.drop_front();
+      }
+      for (auto operand : operands)
+        operation.parameters.push_back(valueIdentity(operand));
+      for (auto result : op.getResults())
+        operation.results.push_back(valueIdentity(result));
+      model.operations.push_back(std::move(operation));
+    }
+    models.push_back(std::move(model));
+  }
+  std::map<uint64_t, const CapturedFunction *> functions;
+  for (auto &model : models)
+    for (auto &callback : model.functions) {
+      auto [found, inserted] = functions.emplace(callback.id, &callback);
+      if (!inserted && !isEquivalentCapturedFunction(*found->second, callback)) {
+        model.operation.emitOpError("conflicting global Storage function");
+        return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                       "conflicting Storage callback");
+      }
+    }
+  llvm::sort(models, [](auto &a, auto &b) { return a.id < b.id; });
+  return models;
 }
