@@ -7,6 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CallbackEmitter.h"
 #include "CppSupport.h"
 #include "Emitter.h"
 #include "Entry.h"
@@ -52,8 +53,8 @@ int64_t getIntegerWidth(Type type) {
 class FunctionEmitter {
 public:
   FunctionEmitter(hw::HWModuleOp module, raw_ostream &os,
-                  const ExportCpp::EntryLayout *entry, bool useBits)
-      : module(module), os(os), entry(entry), useBits(useBits) {}
+                  const CallbackArg0Hook *arg0Hook, bool useBits)
+      : module(module), os(os), arg0Hook(arg0Hook), useBits(useBits) {}
 
   LogicalResult run() {
     Block &body = module.getBody().front();
@@ -86,12 +87,11 @@ public:
           << terminator->getOperand(0).getType();
       return failure();
     }
-    if (entry) {
+    if (arg0Hook) {
+      assert(body.getNumArguments() > 0 && "arg0 hook requires an input");
       auto argument = body.getArgument(0);
-      valueNames[argument] =
-          useBits ? bitsType(getIntegerWidth(argument.getType())) +
-                        "{columns.read(index)}"
-                  : "columns.read(index)";
+      valueNames[argument] = arg0Hook->emitArg0Value(
+          static_cast<unsigned>(getIntegerWidth(argument.getType())), useBits);
     }
 
     std::string functionBody;
@@ -120,8 +120,8 @@ public:
     else if (outputWidth <= nativeIntegerWidth)
       os << ".to_uint64()";
     os << ";\n}\n";
-    if (entry)
-      os << "};\n";
+    if (arg0Hook)
+      arg0Hook->emitSuffix(os);
     return success();
   }
 
@@ -134,19 +134,16 @@ private:
       os << "#include <cstdint>\n";
     if (usesArrays && !useBits)
       os << "#include <array>\n";
-    if (entry)
+    if (arg0Hook && arg0Hook->needsCstddef())
       os << "#include <cstddef>\n";
     os << "\n";
-    if (!entry)
+    if (!arg0Hook)
       os << "static inline " << abiType(outputWidth) << " " << module.getName()
          << "(";
     else
-      os << "struct columns_" << module.getName()
-         << " {\n  template<class Columns>\n  " << abiType(outputWidth)
-         << " operator()([[maybe_unused]] const Columns &columns, "
-            "[[maybe_unused]] std::size_t index";
+      arg0Hook->emitPrefix(os, module.getName(), abiType(outputWidth));
     for (auto argument : llvm::enumerate(body.getArguments())) {
-      if (entry && argument.index() == 0)
+      if (arg0Hook && argument.index() == 0)
         continue;
       if (argument.index())
         os << ", ";
@@ -154,12 +151,12 @@ private:
       if (!argument.value().use_empty())
         os << " input" << argument.index();
     }
-    os << (!entry ? ") {\n" : ") const {\n");
+    os << (!arg0Hook ? ") {\n" : ") const {\n");
   }
 
   void emitArguments(Block &body) {
     for (auto argument : llvm::enumerate(body.getArguments())) {
-      if ((entry && argument.index() == 0) || argument.value().use_empty())
+      if ((arg0Hook && argument.index() == 0) || argument.value().use_empty())
         continue;
       auto width =
           static_cast<unsigned>(getIntegerWidth(argument.value().getType()));
@@ -469,24 +466,9 @@ private:
       op->emitOpError("unsupported extract range for --emit-cpp");
       return failure();
     }
-    if (entry && op->getOperand(0) == module.getBody().front().getArgument(0)) {
-      bool comma = false;
-      for (auto slice : entry->slices(lowBit, resultWidth)) {
-        if (comma)
-          expr << " | ";
-        comma = true;
-        if (useBits)
-          expr << bitsType(resultWidth) << "{"
-               << bitsType(entry->fields[slice.field].width)
-               << "{columns.template field<" << slice.field
-               << ">(index)}.template slice<" << slice.offset + slice.width - 1
-               << ", " << slice.offset << ">()}.shift_left(intention::Bits<64>{"
-               << slice.resultOffset << "})";
-        else
-          expr << "(((columns.template field<" << slice.field << ">(index) >> "
-               << slice.offset << ") & " << maskForWidth(slice.width) << ") << "
-               << slice.resultOffset << ")";
-      }
+    if (arg0Hook &&
+        op->getOperand(0) == module.getBody().front().getArgument(0)) {
+      arg0Hook->emitArg0Extract(lowBit, resultWidth, useBits, expr);
       return success();
     }
     if (useBits)
@@ -626,7 +608,7 @@ private:
 
   hw::HWModuleOp module;
   raw_ostream &os;
-  const ExportCpp::EntryLayout *entry;
+  const CallbackArg0Hook *arg0Hook;
   bool useBits;
   bool usesArrays = false;
   llvm::DenseMap<Value, std::string> valueNames;
@@ -651,10 +633,45 @@ bool requiresBits(hw::HWModuleOp module) {
 
 } // namespace
 
-LogicalResult ExportCpp::emitFunction(hw::HWModuleOp module,
-                                      llvm::raw_ostream &os,
-                                      const ExportCpp::EntryLayout *entry) {
-  return FunctionEmitter(module, os, entry, requiresBits(module)).run();
+FailureOr<hw::HWModuleOp> ExportCpp::findSingleCppModule(ModuleOp module) {
+  SmallVector<hw::HWModuleOp> modules;
+  for (Operation &op : module.getBody()->getOperations()) {
+    if (auto hwModule = dyn_cast<hw::HWModuleOp>(op)) {
+      modules.push_back(hwModule);
+      continue;
+    }
+    if (isMetadataOperation(op))
+      continue;
+    op.emitOpError("unsupported top-level operation for --emit-cpp");
+    return failure();
+  }
+  if (modules.size() != 1) {
+    module.emitError("--emit-cpp requires exactly one hw.module; found ")
+        << modules.size();
+    return failure();
+  }
+  auto function = modules.front();
+  if (!isCppIdentifier(function.getName())) {
+    function.emitError(
+        "top module name is not a supported C++ identifier: '")
+        << function.getName() << "'";
+    return failure();
+  }
+  return function;
+}
+
+LogicalResult ExportCpp::emitCallbackFunction(hw::HWModuleOp module,
+                                              raw_ostream &os,
+                                              const CallbackArg0Hook *arg0Hook) {
+  return FunctionEmitter(module, os, arg0Hook, requiresBits(module)).run();
+}
+
+LogicalResult ExportCpp::emitCallbackFunction(ModuleOp module, raw_ostream &os,
+                                              const CallbackArg0Hook *arg0Hook) {
+  auto function = findSingleCppModule(module);
+  if (failed(function))
+    return failure();
+  return emitCallbackFunction(*function, os, arg0Hook);
 }
 
 namespace {
@@ -1191,9 +1208,9 @@ LogicalResult emitScalar(ModuleOp original, Value result, StringRef suffix,
   pm.addPass(createCSEPass());
   if (failed(pm.run(*copy)))
     return failure();
-  if (failed(emitFunction(*copy, os)))
+  if (failed(emitCallbackFunction(*copy, os)))
     return failure();
-  return entry ? emitFunction(*copy, os, entry) : success();
+  return entry ? emitStorageColumnsFunction(*copy, *entry, os) : success();
 }
 } // namespace
 
@@ -1209,9 +1226,9 @@ LogicalResult ExportCpp::exportCppPredicate(ModuleOp module,
   // Validate the complete function, including logic removed by factorization.
   std::string original;
   llvm::raw_string_ostream originalOS(original);
-  if (failed(emitFunction(module, originalOS)))
+  if (failed(emitCallbackFunction(module, originalOS)))
     return failure();
-  if (failed(emitFunction(module, originalOS, &*entry)))
+  if (failed(emitStorageColumnsFunction(module, *entry, originalOS)))
     return failure();
   auto hwModule = *module.getOps<hw::HWModuleOp>().begin();
   auto &body = hwModule.getBody().front();

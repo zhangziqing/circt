@@ -85,10 +85,9 @@ void emitIntentionRuntime(llvm::raw_ostream &os);
 std::string intentionFunctionBindings(
     const std::map<uint64_t, const IntentionFunction *> &functions,
     const std::set<uint64_t> &predicates);
-mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
-                                 const EntryLayout *entry = nullptr);
-mlir::LogicalResult emitFunction(hw::HWModuleOp module, llvm::raw_ostream &os,
-                                 const EntryLayout *entry = nullptr);
+mlir::LogicalResult emitStorageColumnsFunction(mlir::ModuleOp module,
+                                               const EntryLayout &entry,
+                                               llvm::raw_ostream &os);
 mlir::LogicalResult emitIntention(const EntryLayout &entry,
                                   llvm::StringRef name,
                                   const PhysicalLayout &layout,

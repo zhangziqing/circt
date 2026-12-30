@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+#include "CallbackEmitter.h"
 #include "CppSupport.h"
 #include "Emitter.h"
 #include "IntentionAnalysis.h"
@@ -28,51 +29,16 @@ readIntentionBridge(intention::BridgeOp request);
 static Expected<std::vector<IntentionBridge>>
 prepareIntentionInterfaces(const IntentionIR &storage);
 
-LogicalResult ExportCpp::emitFunction(ModuleOp module, raw_ostream &os,
-                                      const EntryLayout *entry) {
-  SmallVector<hw::HWModuleOp> modules;
-  for (Operation &op : module.getBody()->getOperations()) {
-    if (auto hwModule = dyn_cast<hw::HWModuleOp>(op)) {
-      modules.push_back(hwModule);
-      continue;
-    }
-    if (isMetadataOperation(op))
-      continue;
-    op.emitOpError("unsupported top-level operation for --emit-cpp");
-    return failure();
-  }
-  if (modules.size() != 1) {
-    module.emitError("--emit-cpp requires exactly one hw.module; found ")
-        << modules.size();
-    return failure();
-  }
-
-  auto function = modules.front();
-  if (!isCppIdentifier(function.getName()))
-    return function.emitError(
-               "top module name is not a supported C++ identifier: '")
-           << function.getName() << "'";
-  if (entry) {
-    auto &body = function.getBody().front();
-    if (entry->fields.empty() || !body.getNumArguments() ||
-        entry->width !=
-            cast<IntegerType>(body.getArgument(0).getType()).getWidth())
-      return module.emitError(
-          "column emission requires a complete Entry layout");
-  }
-  return emitFunction(function, os, entry);
-}
-
 LogicalResult ExportCpp::exportCpp(ModuleOp module, raw_ostream &os) {
   auto entry = getCppEntry(module);
   if (failed(entry))
     return failure();
   std::string generatedCode;
   raw_string_ostream generatedOS(generatedCode);
-  if (failed(emitFunction(module, generatedOS)))
+  if (failed(emitCallbackFunction(module, generatedOS)))
     return failure();
   if (!entry->fields.empty() &&
-      failed(emitFunction(module, generatedOS, &*entry)))
+      failed(emitStorageColumnsFunction(module, *entry, generatedOS)))
     return failure();
   os << generatedOS.str();
   return success();

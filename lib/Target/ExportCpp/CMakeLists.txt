@@ -10,6 +10,7 @@ add_circt_translation_library(CIRCTExportCpp
   Export.cpp
   CppEmitter.cpp
   CppSupport.cpp
+  StorageEmitter.cpp
   IntentionAnalysis.cpp
   IntentionMLIR.cpp
   Compose.cpp

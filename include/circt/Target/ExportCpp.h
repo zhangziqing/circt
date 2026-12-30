@@ -12,13 +12,38 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 #include <map>
 #include <string>
 
 namespace circt {
+namespace hw {
+class HWModuleOp;
+} // namespace hw
+
 namespace ExportCpp {
+
+/// Optional customization hook allowing a domain emitter (such as Storage
+/// column-backed callables) to override how argument 0 is passed and sliced
+/// without coupling ExportCpp to domain-specific layouts.
+class CallbackArg0Hook {
+public:
+  virtual ~CallbackArg0Hook() = default;
+  virtual bool needsCstddef() const { return false; }
+  virtual void emitPrefix(llvm::raw_ostream &os, llvm::StringRef moduleName,
+                          llvm::StringRef returnType) const = 0;
+  virtual void emitSuffix(llvm::raw_ostream &os) const {}
+  virtual std::string emitArg0Value(unsigned width, bool useBits) const = 0;
+  virtual void emitArg0Extract(unsigned lowBit, unsigned resultWidth,
+                               bool useBits,
+                               llvm::raw_ostream &expr) const = 0;
+};
+
+/// Locate and validate the single top-level `hw.module` eligible for C++
+/// emission in \p module.
+mlir::FailureOr<hw::HWModuleOp> findSingleCppModule(mlir::ModuleOp module);
 
 /// Native scalar integer width used by generated C++ and DPI interfaces.
 inline constexpr unsigned nativeIntegerWidth = 64;
