@@ -4,7 +4,6 @@ file(READ ${CIRCT_SOURCE_DIR}/include/circt/Intention/Runtime/Bits.h CPP_RUNTIME
 configure_file(Runtime.inc.in Runtime.inc @ONLY)
 
 add_circt_translation_library(CIRCTExportCpp
-  Export.cpp
   CallbackEmitter.cpp
   CppSupport.cpp
 

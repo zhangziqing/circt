@@ -18,6 +18,9 @@ namespace circt::ExportCpp {
 /// Format the C++ sign-bit mask expression for \p width bits (1..64).
 std::string signBitForWidth(unsigned width);
 
+/// Return true if \p name is safe to emit as a standalone C++ identifier.
+bool isCppIdentifier(llvm::StringRef name);
+
 /// Return true for documentation-only metadata ops ignored during C++ export.
 bool isMetadataOperation(mlir::Operation &op);
 

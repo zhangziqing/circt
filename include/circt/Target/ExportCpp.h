@@ -38,9 +38,6 @@ std::string bitsType(unsigned width);
 /// `intention::Bits<W>`).
 std::string abiType(unsigned width);
 
-/// Return true if \p name is safe to emit as a standalone C++ identifier.
-bool isCppIdentifier(llvm::StringRef name);
-
 /// Emit the shared header-only `intention::Bits` C++ runtime.
 void emitBitsRuntime(llvm::raw_ostream &os);
 
