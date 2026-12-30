@@ -20,6 +20,28 @@
 namespace circt {
 namespace ExportCpp {
 
+/// Native scalar integer width used by generated C++ and DPI interfaces.
+inline constexpr unsigned nativeIntegerWidth = 64;
+
+/// Return the number of 64-bit words required to hold \p width bits.
+inline unsigned bitWords(unsigned width) { return (width + 63) / 64; }
+
+/// Format a C++ bitmask expression covering the low \p width bits (1..64).
+std::string maskForWidth(unsigned width);
+
+/// Format the `intention::Bits<W>` C++ type name for \p width bits.
+std::string bitsType(unsigned width);
+
+/// Return the C++ ABI value type for \p width bits (`std::uint64_t` or
+/// `intention::Bits<W>`).
+std::string abiType(unsigned width);
+
+/// Return true if \p name is safe to emit as a standalone C++ identifier.
+bool isCppIdentifier(llvm::StringRef name);
+
+/// Emit the shared header-only `intention::Bits` C++ runtime.
+void emitBitsRuntime(llvm::raw_ostream &os);
+
 /// Emit a self-contained C++17 function for a single, pure HW module. Wide
 /// values use the shared Bits runtime; existing narrow signatures are retained.
 /// Preserved Entry inputs also receive a callable using logical field access.

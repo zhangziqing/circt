@@ -17,7 +17,7 @@
 #include "signed.hpp"
 #include "operations8.hpp"
 #include "operations65.hpp"
-#include "circt/Target/CppRuntime/Intention.h"
+#include "circt/Intention/Runtime/Storage.h"
 #include <cassert>
 #include <random>
 using Layout = layout_Storage_0;
@@ -127,7 +127,7 @@ circuit StorageSigned :
     input argument_0 : {value : SInt<129>}
 
 //--- bits.cpp
-#include "circt/Target/CppRuntime/Bits.h"
+#include "circt/Intention/Runtime/Bits.h"
 #include <cassert>
 using intention::Bits;
 template<unsigned Width, bool Signed, class Integer>

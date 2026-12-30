@@ -85,7 +85,6 @@ void emitIntentionRuntime(llvm::raw_ostream &os);
 std::string intentionFunctionBindings(
     const std::map<uint64_t, const IntentionFunction *> &functions,
     const std::set<uint64_t> &predicates);
-void emitBitsRuntime(llvm::raw_ostream &os);
 mlir::LogicalResult emitFunction(mlir::ModuleOp module, llvm::raw_ostream &os,
                                  const EntryLayout *entry = nullptr);
 mlir::LogicalResult emitFunction(hw::HWModuleOp module, llvm::raw_ostream &os,

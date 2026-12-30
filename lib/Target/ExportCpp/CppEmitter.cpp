@@ -7,6 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CppSupport.h"
 #include "Emitter.h"
 #include "Entry.h"
 #include "IntentionAnalysis.h"
@@ -38,8 +39,6 @@ using namespace mlir;
 
 namespace {
 
-constexpr unsigned nativeIntegerWidth = 64;
-
 int64_t getIntegerWidth(Type type) {
   auto integerType = type.dyn_cast<IntegerType>();
   if (!integerType || !hw::isHWIntegerType(type))
@@ -48,21 +47,6 @@ int64_t getIntegerWidth(Type type) {
   if (width == 0)
     return -1;
   return static_cast<int64_t>(width);
-}
-
-std::string maskForWidth(unsigned width) {
-  if (width == nativeIntegerWidth)
-    return "~std::uint64_t{0}";
-  return "((std::uint64_t{1} << " + std::to_string(width) +
-         ") - std::uint64_t{1})";
-}
-
-std::string signBitForWidth(unsigned width) {
-  return "(std::uint64_t{1} << " + std::to_string(width - 1) + ")";
-}
-
-std::string bitsType(unsigned width) {
-  return "intention::Bits<" + std::to_string(width) + ">";
 }
 
 class FunctionEmitter {
@@ -142,10 +126,6 @@ public:
   }
 
 private:
-  std::string abiType(unsigned width) const {
-    return width <= nativeIntegerWidth ? "std::uint64_t" : bitsType(width);
-  }
-
   void emitSignature(Block &body, unsigned outputWidth) {
     os << "#pragma once\n";
     if (useBits)
@@ -1332,13 +1312,6 @@ circt::ExportCpp::intentionCppAliases(ArrayRef<IntentionPort> ports,
                 "}});\n";
     }
   return result;
-}
-
-void ExportCpp::emitBitsRuntime(llvm::raw_ostream &os) {
-  static constexpr const char runtime[] =
-#include "Runtime.inc"
-      ;
-  os << runtime << "\n";
 }
 
 void circt::ExportCpp::emitIntentionRuntime(llvm::raw_ostream &os) {
