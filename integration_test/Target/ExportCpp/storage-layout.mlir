@@ -1,7 +1,9 @@
 // RUN: split-file %s %t
-// RUN: split-file %CIRCT_SOURCE%/test/Dialect/FIRRTL/cpp-storage-layout.fir %t/layout
-// RUN: firtool --emit-cpp --cpp-storage-layout %t/layout/grouped.fir -o %t/layout.hpp
-// RUN: firtool --emit-cpp --cpp-storage-layout %t/signed.fir -o %t/signed.hpp
+// RUN: split-file %CIRCT_SOURCE%/test/Dialect/Intention/storage-layout.mlir %t/layout
+// RUN: firtool --emit-cpp --cpp-storage --cpp-storage-dir=%t/grouped %t/layout/grouped.mlir
+// RUN: cp %t/grouped/storage_layout_0.hpp %t/layout.hpp
+// RUN: firtool --emit-cpp --cpp-storage --cpp-storage-dir=%t/signed %t/signed.mlir
+// RUN: cp %t/signed/storage_layout_2.hpp %t/signed.hpp
 // RUN: firtool --emit-cpp %t/operations8.fir -o %t/operations8.hpp
 // RUN: firtool --emit-cpp %t/operations65.fir -o %t/operations65.hpp
 // RUN: c++ -std=c++17 -Wall -Wextra -Werror -I%t -I%INC% %t/check.cpp -o %t/check
@@ -17,7 +19,7 @@
 #include "signed.hpp"
 #include "operations8.hpp"
 #include "operations65.hpp"
-#include "circt/Target/CppRuntime/Intention.h"
+#include "circt/Intention/Runtime/Storage.h"
 #include <cassert>
 #include <random>
 using Layout = layout_Storage_0;
@@ -71,12 +73,12 @@ int main() {
   assert(static_cast<bool>(entry.f_vmask == bits.slice<127, 0>()));
   entry.f_pair.f_a = 5;
   assert((Layout::pack(entry).slice<148, 146>().to_uint64() == 5));
-  layout_StorageSigned::Entry signedEntry{};
+  layout_Storage_2::Entry signedEntry{};
   signedEntry.f_value = -1;
-  const auto packed = layout_StorageSigned::pack(signedEntry);
+  const auto packed = layout_Storage_2::pack(signedEntry);
   assert(packed.word(0) == UINT64_MAX && packed.word(1) == UINT64_MAX &&
          packed.word(2) == 1);
-  assert(static_cast<bool>(layout_StorageSigned::unpack(packed).f_value ==
+  assert(static_cast<bool>(layout_Storage_2::unpack(packed).f_value ==
                           intention::Bits<129, true>{-1}));
   for (std::uint64_t value = 0; value != 256; ++value) {
     std::uint64_t parity = 0;
@@ -120,14 +122,20 @@ circuit Operations65 :
     output result : UInt<130>
     connect result, mux(eq(mode, UInt<2>(0)), xorr(value), mux(eq(mode, UInt<2>(1)), cat(value, value), asUInt(pad(asSInt(value), 130))))
 
-//--- signed.fir
-FIRRTL version 3.3.0
-circuit StorageSigned :
-  module StorageSigned :
-    input argument_0 : {value : SInt<129>}
+//--- signed.mlir
+module {
+  "intention.storage"() ({
+  ^bb0:
+  }) {sym_name = "storage_2", id = 2 : i64, entries = 1 : i64,
+    entry = !firrtl.bundle<value: sint<129>>,
+    packing = "chisel-asUInt-lsb-first-v1",
+    clock = {target = "~Top|Top>clock", type = !firrtl.uint<1>},
+    reset = {target = "~Top|Top>reset", type = !firrtl.uint<1>},
+    synchronous = true, active_high = true, initialized = false, initial = []} : () -> ()
+}
 
 //--- bits.cpp
-#include "circt/Target/CppRuntime/Bits.h"
+#include "circt/Intention/Runtime/Bits.h"
 #include <cassert>
 using intention::Bits;
 template<unsigned Width, bool Signed, class Integer>

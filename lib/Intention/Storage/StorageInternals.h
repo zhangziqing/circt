@@ -1,0 +1,204 @@
+//===- StorageInternals.h - Internal Storage backend APIs -------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef CIRCT_INTENTION_STORAGE_STORAGEINTERNALS_H
+#define CIRCT_INTENTION_STORAGE_STORAGEINTERNALS_H
+
+#include "IntentionInternals.h"
+#include "circt/Dialect/FIRRTL/FIRRTLTypes.h"
+#include "circt/Dialect/Intention/StorageOps.h"
+#include "circt/Intention/Compiler.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Support/LogicalResult.h"
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/raw_ostream.h"
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace circt::hw {
+class HWModuleOp;
+} // namespace circt::hw
+
+namespace circt::intention {
+
+struct EntryField {
+  std::string path;
+  firrtl::FIRRTLBaseType type;
+  unsigned offset, width;
+  llvm::SmallVector<unsigned> indices;
+};
+
+struct EntrySlice {
+  unsigned field, offset, width, resultOffset;
+};
+
+/// Logical fields in packed hardware order, independent of physical groups.
+struct EntryLayout {
+  firrtl::FIRRTLBaseType type;
+  llvm::SmallVector<EntryField> fields;
+  unsigned width = 0;
+
+  static mlir::FailureOr<EntryLayout> get(mlir::Type type);
+  llvm::SmallVector<EntrySlice> slices(unsigned offset, unsigned width) const;
+};
+
+/// Recover the logical schema preserved across aggregate lowering.
+mlir::FailureOr<EntryLayout> getStorageEntry(mlir::ModuleOp module);
+
+enum class StorageOpKind {
+  Read,
+  ReadField,
+  Write,
+  WriteField,
+  Update,
+  UpdateField,
+  Foreach,
+  ForeachField,
+  CamWrite,
+  CamQuery
+};
+
+struct StorageOperation {
+  uint64_t id = 0, function = 0;
+  StorageOpKind kind = StorageOpKind::Read;
+  unsigned offset = 0, width = 0, indexWidth = 0, valueWidth = 0;
+  std::string query;
+  unsigned maxHits = 0;
+  std::vector<unsigned> parameterWidths, resultWidths;
+};
+
+struct StorageReset {
+  unsigned index = 0, offset = 0, width = 0;
+  llvm::APInt value;
+};
+
+/// Derived Storage backend analysis/emitter view parsed from `StorageOp`.
+/// The MLIR dialect `intention.storage` remains the authoritative IR.
+struct StorageModel {
+  StorageModel() = default;
+  StorageModel(StorageModel &&) = default;
+  StorageModel &operator=(StorageModel &&) = default;
+  StorageModel(const StorageModel &) = delete;
+  StorageModel &operator=(const StorageModel &) = delete;
+
+  StorageOp operation;
+  uint64_t id = 0;
+  unsigned entries = 0;
+  bool initialized = false;
+  EntryLayout entry;
+  std::vector<CapturedFunction> functions;
+  std::vector<StorageOperation> operations;
+  std::vector<StorageReset> resets;
+};
+
+mlir::FailureOr<std::vector<StorageModel>>
+readStorageModels(mlir::ModuleOp module);
+
+/// Conjunctive factor analysis over 1-bit Storage Entry columns.
+/// Only complete representable conjunctive factors may be discharged.
+class PredicateAnalysis {
+public:
+  PredicateAnalysis(mlir::Value entry, const EntryLayout &schema);
+  bool dependsOnEntry(mlir::Value value);
+  std::optional<unsigned> entryBit(mlir::Value value, unsigned bit = 0);
+  bool representable(mlir::Value value);
+  void collect(mlir::Value value);
+  llvm::SmallVector<mlir::Value> factors;
+
+protected:
+  std::set<unsigned> eligibleBits;
+
+private:
+  mlir::Value entry;
+  llvm::DenseMap<mlir::Value, bool> dependencies;
+};
+
+struct FieldAccess {
+  std::set<unsigned> reads, writes, computes;
+  bool uncertain = false;
+};
+
+struct StorageAnalysis {
+  EntryLayout entry;
+  std::string name;
+  llvm::SmallVector<FieldAccess> accesses;
+};
+
+struct LayoutGroup {
+  llvm::SmallVector<unsigned> fields;
+  unsigned width;
+  int64_t cost;
+};
+
+/// Physical layout decisions computed once, before Storage C++ emission.
+struct PhysicalLayout {
+  llvm::SmallVector<LayoutGroup> groups;
+  llvm::SmallVector<unsigned> groupOf, shifts;
+};
+
+mlir::FailureOr<StorageAnalysis> analyzeStorage(const StorageModel &storage);
+PhysicalLayout planStoragePhysicalLayout(const StorageAnalysis &analysis);
+
+enum class StorageBridgeKind { Read, ReadField, Batch, Query, Cycle };
+
+/// Logical and DPI-C ABI description for a Storage SystemVerilog bridge.
+struct StorageBridge {
+  StorageBridgeKind kind = StorageBridgeKind::Read;
+  std::string name, symbol;
+  IntentionResultPacking packing;
+  std::vector<IntentionPort> arguments;
+  uint64_t storage = 0, op = 0, function = 0;
+  unsigned width = 0, count = 0;
+  bool overflow = false;
+  std::vector<unsigned> parameters, results;
+  std::vector<IntentionPort> ports;
+  std::vector<std::string> guards;
+
+  /// Return the logical SV module ports, including control and result ports.
+  /// The DPI arguments separately describe their expanded C ABI.
+  std::vector<IntentionPort> getModulePorts() const;
+};
+
+std::string emitStorageBridgeSV(const StorageBridge &bridge,
+                                llvm::StringRef name);
+mlir::FailureOr<std::vector<StorageBridge>>
+prepareStorageInterfaces(const StorageModel &storage);
+mlir::LogicalResult
+composeStorageContracts(mlir::ModuleOp design,
+                        llvm::ArrayRef<StorageModel> models,
+                        llvm::ArrayRef<std::vector<StorageBridge>> interfaces,
+                        bool batchReads);
+
+mlir::LogicalResult emitStorageColumnsFunction(hw::HWModuleOp module,
+                                               const EntryLayout &entry,
+                                               llvm::raw_ostream &os);
+void emitStorageLayout(const EntryLayout &entry, llvm::StringRef name,
+                       const PhysicalLayout &layout, llvm::raw_ostream &os);
+std::string emitStorageExecutionCpp(
+    llvm::ArrayRef<StorageModel> models,
+    llvm::ArrayRef<std::vector<StorageBridge>> interfaces);
+void emitStorageRuntime(llvm::raw_ostream &os);
+std::string emitStorageFunctionBindings(
+    const std::map<uint64_t, const CapturedFunction *> &functions,
+    const std::set<uint64_t> &predicates);
+
+mlir::FailureOr<IntentionArtifacts>
+compileStorageContracts(mlir::ModuleOp module, llvm::StringRef sourceDirectory,
+                        IntentionCompiler compile, IntentionImporter import,
+                        mlir::ModuleOp design = {}, bool batchReads = false);
+
+} // namespace circt::intention
+
+#endif // CIRCT_INTENTION_STORAGE_STORAGEINTERNALS_H

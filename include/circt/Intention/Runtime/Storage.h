@@ -3,7 +3,7 @@
 #ifndef INTENTION_STORAGE_HPP
 #define INTENTION_STORAGE_HPP
 #ifndef INTENTION_BITS_HPP
-#include "circt/Target/CppRuntime/Bits.h"
+#include "circt/Intention/Runtime/Bits.h"
 #endif
 #include <array>
 #include <bitset>

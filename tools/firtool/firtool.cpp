@@ -25,6 +25,8 @@
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/HW/HWPasses.h"
 #include "circt/Dialect/Intention/IntentionDialect.h"
+#include "circt/Intention/Artifacts.h"
+#include "circt/Intention/Compiler.h"
 #include "circt/Dialect/LTL/LTLDialect.h"
 #include "circt/Dialect/OM/OMDialect.h"
 #include "circt/Dialect/OM/OMOps.h"
@@ -207,18 +209,10 @@ static cl::opt<bool>
     cppIntention("cpp-storage",
     cl::desc("Compile captured Intention dialect Storage contracts"),
     cl::init(false), cl::cat(mainCategory));
-static cl::opt<bool>
-    cppIntentionABI("cpp-storage-abi",
-    cl::desc("Compile a Storage bridge expressed in the Intention dialect"),
-    cl::init(false), cl::cat(mainCategory));
 static cl::opt<std::string> cppIntentionDirectory(
     "cpp-storage-dir",
     cl::desc("Output directory for Intention compilation artifacts"),
     cl::init(""), cl::cat(mainCategory));
-static cl::opt<bool> cppIntentionLayout(
-    "cpp-storage-layout",
-    cl::desc("Generate one shared layout from Storage context IR"),
-    cl::init(false), cl::cat(mainCategory));
 static cl::opt<std::string>
     intentionInput("intention-input",
                    cl::desc("Compose captured Intention MLIR with the circuit"),
@@ -393,29 +387,27 @@ importIntentionCircuit(MLIRContext &context, TimingScope &ts, StringRef input) {
   parser.scalarizeExtModules = scalarizeExtModules;
   return importFIRFile(source, &context, timer, parser);
 }
-static Expected<std::string>
+static FailureOr<std::string>
 compileIntentionCircuit(ModuleOp module, firtool::FirtoolOptions &options,
-                        TimingScope &ts, ExportCpp::IntentionCompileKind kind) {
+                        TimingScope &ts,
+                        intention::IntentionCompileKind kind) {
   auto &context = *module.getContext();
   std::string result;
   raw_string_ostream os(result);
-  if (failed(ExportCpp::prepareCppEntry(module)))
-    return createStringError(inconvertibleErrorCode(),
-                             "invalid Storage callback Entry");
+  if (failed(intention::prepareStorageEntry(module)))
+    return failure();
   PassManager pm(&context);
   if (failed(configureLowering(pm, ts)) ||
       failed(firtool::populatePreprocessTransforms(pm, options)) ||
       failed(populateFIRRTLCore(pm, options, "storage.fir", true)) ||
       failed(pm.run(module)))
-    return createStringError(inconvertibleErrorCode(),
-                             "Storage callback lowering failed");
+    return failure();
   auto emitted =
-      kind == ExportCpp::IntentionCompileKind::Predicate
-          ? ExportCpp::exportCppPredicate(module, os, cppDisableFilter)
-          : ExportCpp::exportCpp(module, os);
+      kind == intention::IntentionCompileKind::Predicate
+          ? intention::exportStoragePredicate(module, os, cppDisableFilter)
+          : intention::exportStorageCallback(module, os);
   if (failed(emitted))
-    return createStringError(inconvertibleErrorCode(),
-                             "Storage callback emission failed");
+    return failure();
   return result;
 }
 
@@ -425,23 +417,29 @@ static LogicalResult processBuffer(
     TimingScope &ts, llvm::SourceMgr &sourceMgr,
     std::optional<std::unique_ptr<llvm::ToolOutputFile>> &outputFile) {
 
-  if (cppIntention || cppIntentionABI) {
-    if (outputFormat != OutputCpp || cppPredicate || cppIntentionLayout ||
-        (cppIntention && cppIntentionABI))
+  if (cppIntention) {
+    if (outputFormat != OutputCpp || cppPredicate)
       return emitError(
           UnknownLoc::get(&context),
           "Storage compilation requires --emit-cpp without other C++ modes");
+    if (cppIntentionDirectory.empty())
+      return emitError(UnknownLoc::get(&context),
+                       "Storage compilation requires --cpp-storage-dir");
     auto module = parseSourceFile<ModuleOp>(sourceMgr, &context);
     if (!module)
       return failure();
-    return ExportCpp::exportCppStorage(
-        *module, cppIntentionDirectory, sys::path::parent_path(inputFilename),
-        [&](ModuleOp callback, ExportCpp::IntentionCompileKind kind) {
+    auto artifacts = intention::compileIntention(
+        *module, sys::path::parent_path(inputFilename),
+        [&](ModuleOp callback, intention::IntentionCompileKind kind) {
           return compileIntentionCircuit(callback, firtoolOptions, ts, kind);
         },
         [&](StringRef input) {
           return importIntentionCircuit(context, ts, input);
         });
+    if (failed(artifacts))
+      return failure();
+    return intention::writeIntentionArtifacts(*module, cppIntentionDirectory,
+                                              *artifacts);
   }
 
   // Add the annotation file if one was explicitly specified.
@@ -494,33 +492,27 @@ static LogicalResult processBuffer(
   if (!module)
     return failure();
 
-  std::optional<ExportCpp::IntentionArtifacts> intentionArtifacts;
+  std::optional<intention::IntentionArtifacts> intentionArtifacts;
   if (!intentionInput.empty()) {
     auto contracts = parseSourceFile<ModuleOp>(intentionInput, &context);
     if (!contracts)
       return failure();
-    auto artifacts = ExportCpp::compileCppStorage(
+    auto artifacts = intention::compileIntention(
         *contracts, sys::path::parent_path(intentionInput),
-        [&](ModuleOp callback, ExportCpp::IntentionCompileKind kind) {
+        [&](ModuleOp callback, intention::IntentionCompileKind kind) {
           return compileIntentionCircuit(callback, firtoolOptions, ts, kind);
         },
         [&](StringRef input) {
           return importIntentionCircuit(context, ts, input);
         },
         *module, intentionBatchReads);
-    if (!artifacts)
-      return module->emitError(toString(artifacts.takeError()));
+    if (failed(artifacts))
+      return failure();
     intentionArtifacts = std::move(*artifacts);
   }
 
-  if (cppIntentionLayout) {
-    if (outputFormat != OutputCpp || cppPredicate || cppDisableFilter)
-      return module->emitError(
-          "C++ storage layout requires --emit-cpp without predicate options");
-    return ExportCpp::exportCppLayout(*module, (*outputFile)->os());
-  }
-
-  if (outputFormat == OutputCpp && failed(ExportCpp::prepareCppEntry(*module)))
+  if (outputFormat == OutputCpp &&
+      failed(intention::prepareStorageEntry(*module)))
     return failure();
 
   if (verbosePassExecutions) {
@@ -615,15 +607,19 @@ static LogicalResult processBuffer(
     return failure();
 
   if (intentionArtifacts &&
-      failed(ExportCpp::writeCppStorage(*module, intentionCppDirectory,
-                                        *intentionArtifacts)))
+      failed(intention::writeIntentionArtifacts(*module, intentionCppDirectory,
+                                                *intentionArtifacts)))
     return failure();
 
   if (outputFormat == OutputCpp) {
     auto outputTimer = ts.nest("Emit C++");
     if (cppPredicate) {
-      if (failed(ExportCpp::exportCppPredicate(*module, (*outputFile)->os(),
-                                               cppDisableFilter)))
+      if (failed(intention::exportStoragePredicate(*module, (*outputFile)->os(),
+                                                   cppDisableFilter)))
+        return failure();
+    } else if ((*module)->hasAttr("cpp.entry_type")) {
+      if (failed(
+              intention::exportStorageCallback(*module, (*outputFile)->os())))
         return failure();
     } else if (failed(ExportCpp::exportCpp(*module, (*outputFile)->os()))) {
       return failure();
@@ -747,7 +743,7 @@ static LogicalResult executeFirtool(MLIRContext &context,
                                     firtool::FirtoolOptions &firtoolOptions) {
   if (intentionInput.empty() != intentionCppDirectory.empty() ||
       (!intentionInput.empty() &&
-       (cppIntention || cppIntentionABI || cppIntentionLayout || cppPredicate ||
+       (cppIntention || cppPredicate ||
         outputFormat == OutputCpp || outputFormat == OutputParseOnly ||
         splitInputFile)) ||
       (intentionBatchReads && intentionInput.empty()))
@@ -769,7 +765,7 @@ static LogicalResult executeFirtool(MLIRContext &context,
 
   // Figure out the input format if unspecified.
   if (inputFormat == InputUnspecified) {
-    if (cppIntention || cppIntentionABI)
+    if (cppIntention)
       inputFormat = InputMLIRFile;
     else if (StringRef(inputFilename).ends_with(".fir"))
       inputFormat = InputFIRFile;
